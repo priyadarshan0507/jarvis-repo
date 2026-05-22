@@ -4,7 +4,11 @@ import threading
 import json
 import sys
 import traceback
+import os
 from pathlib import Path
+from datetime import datetime
+
+os.environ["QT_LOGGING_RULES"] = "qt.text.font.db=false"
 
 import sounddevice as sd
 from google import genai
@@ -32,6 +36,22 @@ from actions.learning_assistant import learning_assistant
 from actions.web_search        import web_search as web_search_action
 from actions.computer_control  import computer_control
 from actions.game_updater      import game_updater
+from actions.game_dev_tool     import game_dev_tool
+from actions.story_writer      import story_writer
+from actions.design_tool       import design_tool
+from actions.version_control   import version_control
+from actions.build_deploy      import build_deploy
+from actions.analytics         import JarvisAnalytics
+from actions.smart_scheduler   import SmartScheduler
+from actions.context_manager   import ContextManager
+from actions.voice_learner     import VoiceCommandLearner
+from actions.emergency_protocol import EmergencyProtocol
+from actions.multi_search_engine import MultiSearchEngine
+from actions.ai_gateway import AIGateway
+from actions.ml_trainer import MLTrainer
+from actions.research_aggregator import ResearchAggregator
+from actions.daily_briefing import daily_briefing
+from database.db_manager       import get_db
 
 
 def get_base_dir():
@@ -49,17 +69,13 @@ SEND_SAMPLE_RATE    = 16000
 RECEIVE_SAMPLE_RATE = 24000
 CHUNK_SIZE          = 1024
 
-def _get_api_key() -> str:
-    with open(API_CONFIG_PATH, "r", encoding="utf-8") as f:
-        return json.load(f)["gemini_api_key"]
-
 
 def _load_system_prompt() -> str:
     try:
         return PROMPT_PATH.read_text(encoding="utf-8")
     except Exception:
         return (
-            "You are JARVIS, Tony Stark's AI assistant. "
+            "You are an AI assistant. "
             "Be concise, direct, and always use the provided tools to complete tasks. "
             "Never simulate or guess results — always call the appropriate tool."
         )
@@ -513,6 +529,272 @@ TOOL_DECLARATIONS = [
             "required": ["category", "key", "value"]
         }
     },
+    {
+        "name": "game_dev_tool",
+        "description": (
+            "Assists with game development tasks: code generation for games, asset management, "
+            "game logic, mechanics, level design, testing, debugging, integration with engines like Unity/Godot. "
+            "Use for any game-related coding, design, or development help."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action":      {"type": "STRING", "description": "write_code | debug | test | design | asset_manage | build | deploy"},
+                "description": {"type": "STRING", "description": "What to do"},
+                "language":    {"type": "STRING", "description": "C# | Python | JS | etc. (default: C# for Unity)"},
+                "engine":      {"type": "STRING", "description": "unity | godot | unreal | custom"},
+                "output_path": {"type": "STRING", "description": "Where to save"},
+            },
+            "required": ["action"]
+        }
+    },
+    {
+        "name": "story_writer",
+        "description": (
+            "Helps with game story writing: plot development, character creation, dialogue writing, "
+            "world-building, narrative design, brainstorming ideas, outlining stories."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action":      {"type": "STRING", "description": "brainstorm | outline | write | edit | character | world_build"},
+                "genre":       {"type": "STRING", "description": "fantasy | sci-fi | horror | etc."},
+                "description": {"type": "STRING", "description": "Story details or prompt"},
+                "save":        {"type": "BOOLEAN", "description": "Save to file"},
+            },
+            "required": ["action"]
+        }
+    },
+    {
+        "name": "design_tool",
+        "description": (
+            "Assists with game design: UI/UX design, level design, mechanics design, "
+            "balance, prototyping, concept art ideas, user experience."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action":      {"type": "STRING", "description": "ui_design | level_design | mechanics | balance | prototype | concept"},
+                "description": {"type": "STRING", "description": "Design requirements"},
+                "tool":        {"type": "STRING", "description": "figma | photoshop | blender | etc."},
+            },
+            "required": ["action"]
+        }
+    },
+    {
+        "name": "version_control",
+        "description": (
+            "Manages version control with Git: init, commit, push, pull, branch, merge, status, log."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action":    {"type": "STRING", "description": "init | commit | push | pull | branch | merge | status | log | diff"},
+                "message":   {"type": "STRING", "description": "Commit message"},
+                "branch":    {"type": "STRING", "description": "Branch name"},
+                "repo_path": {"type": "STRING", "description": "Repository path"},
+            },
+            "required": ["action"]
+        }
+    },
+    {
+        "name": "build_deploy",
+        "description": (
+            "Handles building and deploying projects: compile, package, deploy to platforms, "
+            "CI/CD, testing builds."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action":      {"type": "STRING", "description": "build | package | deploy | test_build"},
+                "platform":    {"type": "STRING", "description": "windows | linux | mac | web | mobile"},
+                "project_path":{"type": "STRING", "description": "Project directory"},
+                "output_dir":  {"type": "STRING", "description": "Output directory"},
+            },
+            "required": ["action"]
+        }
+    },
+    {
+        "name": "analytics",
+        "description": (
+            "View JARVIS analytics and performance metrics: usage statistics, command effectiveness, "
+            "task completion rates, most used features, conversation insights, and detailed reports."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {"type": "STRING", "description": "usage_summary | command_effectiveness | task_completion | most_used | report"},
+                "days":   {"type": "INTEGER", "description": "Number of days to analyze (default: 7)"},
+            },
+            "required": ["action"]
+        }
+    },
+    {
+        "name": "scheduler",
+        "description": (
+            "Schedule tasks and recurring reminders: create tasks, set due dates, recurring schedules, "
+            "task automation, task management."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action":      {"type": "STRING", "description": "schedule | recurring | list_tasks | complete_task"},
+                "title":       {"type": "STRING", "description": "Task title"},
+                "description": {"type": "STRING", "description": "Task details"},
+                "due_date":    {"type": "STRING", "description": "ISO format datetime"},
+                "frequency":   {"type": "STRING", "description": "daily | weekly | monthly | hourly"},
+                "priority":    {"type": "STRING", "description": "low | normal | high"},
+            },
+            "required": ["action"]
+        }
+    },
+    {
+        "name": "daily_briefing",
+        "description": (
+            "Provide a personalized daily briefing with today’s tasks, reminders, recent conversation topics, "
+            "and location-based weather guidance. Use this to stay organized and ready for the day."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "city":       {"type": "STRING", "description": "Optional city for weather guidance"},
+                "save_city":  {"type": "BOOLEAN", "description": "Save this city as the home location"},
+                "mode":       {"type": "STRING", "description": "morning | evening"},
+                "include_tip": {"type": "BOOLEAN", "description": "Include a short usage tip"},
+            },
+            "required": []
+        }
+    },
+    {
+        "name": "voice_learning",
+        "description": (
+            "View voice command patterns and learning: command suggestions, personalized shortcuts, "
+            "response style recommendations, command predictions."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action":      {"type": "STRING", "description": "suggestions | shortcuts | style | predictions | report"},
+                "partial_cmd": {"type": "STRING", "description": "Partial command for suggestions"},
+            },
+            "required": ["action"]
+        }
+    },
+    {
+        "name": "emergency",
+        "description": (
+            "Emergency protocols and safety: panic button, shutdown, alerts, diagnostics, recovery options."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {"type": "STRING", "description": "panic | shutdown | diagnostic | recovery_options | alert"},
+                "message": {"type": "STRING", "description": "Alert message"},
+                "severity": {"type": "STRING", "description": "critical | warning | info"},
+            },
+            "required": ["action"]
+        }
+    },
+    {
+        "name": "context_info",
+        "description": (
+            "Get conversation context and user preferences: recent topics, sentiment, mode, "
+            "learned preferences, user profile."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {"type": "STRING", "description": "context | topics | preferences | conversation_history"},
+                "limit":  {"type": "INTEGER", "description": "History limit"},
+            },
+            "required": ["action"]
+        }
+    },
+    {
+        "name": "database_stats",
+        "description": (
+            "View database statistics and stored information: total conversations, tasks, reminders, "
+            "system statistics, data export."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {"type": "STRING", "description": "stats | export | backup | restore"},
+                "output_path": {"type": "STRING", "description": "Export file path"},
+            },
+            "required": ["action"]
+        }
+    },
+    {
+        "name": "multi_search",
+        "description": (
+            "Search across multiple search engines simultaneously: Google, Bing, DuckDuckGo, Brave. "
+            "Also supports news, images, videos, research papers, trending topics."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {"type": "STRING", "description": "search | news | images | videos | research_papers | trending | advanced_research"},
+                "query": {"type": "STRING", "description": "Search query"},
+                "num_results": {"type": "INTEGER", "description": "Number of results (default: 10)"},
+                "engines": {"type": "ARRAY", "items": {"type": "STRING"}, "description": "Engines to use: google, bing, duckduckgo, brave"},
+                "depth": {"type": "STRING", "description": "Research depth: quick | medium | deep (for advanced_research)"},
+            },
+            "required": ["action"]
+        }
+    },
+    {
+        "name": "ai_gateway",
+        "description": (
+            "Connect to multiple AI services: OpenAI (GPT-4), Claude (Anthropic), Cohere. "
+            "Compare responses, get consensus, switch between providers."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {"type": "STRING", "description": "openai | claude | cohere | compare | consensus | performance_report | batch_query"},
+                "prompt": {"type": "STRING", "description": "Question or prompt for the AI"},
+                "model": {"type": "STRING", "description": "Specific model (e.g. gpt-4-turbo, claude-3-opus)"},
+                "style": {"type": "STRING", "description": "Response style: professional | casual | technical | creative | concise"},
+                "prompts": {"type": "ARRAY", "items": {"type": "STRING"}, "description": "Multiple prompts for batch_query"},
+            },
+            "required": ["action"]
+        }
+    },
+    {
+        "name": "ml_trainer",
+        "description": (
+            "Machine learning training system: auto-train on user data, command classification, "
+            "response optimization, user profiling, predictive engine, model performance tracking."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {"type": "STRING", "description": "train_all | train_classifier | train_optimizer | train_profiler | train_predictor | performance | export | load | insights"},
+                "model": {"type": "STRING", "description": "Specific model to train"},
+            },
+            "required": ["action"]
+        }
+    },
+    {
+        "name": "research",
+        "description": (
+            "Comprehensive research tool: cross-reference claims, analyze source credibility, "
+            "identify trends, track research topics, generate formatted reports, expert consensus."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {"type": "STRING", "description": "comprehensive | compare_sources | credibility | cross_reference | trends | expert_consensus | report | briefing"},
+                "topic": {"type": "STRING", "description": "Topic to research"},
+                "claim": {"type": "STRING", "description": "Claim to verify (for cross_reference)"},
+                "num_sources": {"type": "INTEGER", "description": "Number of sources to analyze"},
+                "depth": {"type": "STRING", "description": "Research depth: quick | medium | deep"},
+                "format": {"type": "STRING", "description": "Report format: text | markdown | html | json"},
+            },
+            "required": ["action"]
+        }
+    },
 ]
 
 class JarvisLive:
@@ -527,6 +809,26 @@ class JarvisLive:
         self._speaking_lock = threading.Lock()
         self.ui.on_text_command = self._on_text_command
         self._turn_done_event: asyncio.Event | None = None
+        
+        # Initialize new components
+        self.db = get_db()
+        self.analytics = JarvisAnalytics()
+        self.scheduler = SmartScheduler()
+        self.context_manager = ContextManager()
+        self.voice_learner = VoiceCommandLearner()
+        self.emergency = EmergencyProtocol()
+        self.multi_search = MultiSearchEngine()
+        self.ai_gateway = AIGateway()
+        self.ml_trainer = MLTrainer()
+        self.research_tool = ResearchAggregator()
+        
+        # Start scheduler
+        self.scheduler.start()
+        
+        # Initialize database with default settings if needed
+        if not self.db.get_setting('initialized'):
+            self.db.update_setting('initialized', True)
+            self.db.update_setting('jarvis_start_time', datetime.now().isoformat())
 
     def _on_text_command(self, text: str):
         if not self._loop or not self.session:
@@ -584,9 +886,9 @@ class JarvisLive:
         parts.append(sys_prompt)
 
         return types.LiveConnectConfig(
-            response_modalities=["AUDIO"],
-            output_audio_transcription={},
-            input_audio_transcription={},
+            response_modalities=[types.Modality.AUDIO],
+            output_audio_transcription=types.AudioTranscriptionConfig(),
+            input_audio_transcription=types.AudioTranscriptionConfig(),
             system_instruction="\n".join(parts),
             tools=[{"function_declarations": TOOL_DECLARATIONS}],
             session_resumption=types.SessionResumptionConfig(),
@@ -708,9 +1010,272 @@ class JarvisLive:
                 r = await loop.run_in_executor(None, lambda: game_updater(parameters=args, player=self.ui, speak=self.speak))
                 result = r or "Done."
 
+            elif name == "game_dev_tool":
+                r = await loop.run_in_executor(None, lambda: game_dev_tool(parameters=args, player=self.ui, speak=self.speak))
+                result = r or "Done."
+
+            elif name == "story_writer":
+                r = await loop.run_in_executor(None, lambda: story_writer(parameters=args, player=self.ui, speak=self.speak))
+                result = r or "Done."
+
+            elif name == "design_tool":
+                r = await loop.run_in_executor(None, lambda: design_tool(parameters=args, player=self.ui, speak=self.speak))
+                result = r or "Done."
+
+            elif name == "version_control":
+                r = await loop.run_in_executor(None, lambda: version_control(parameters=args, player=self.ui, speak=self.speak))
+                result = r or "Done."
+
+            elif name == "build_deploy":
+                r = await loop.run_in_executor(None, lambda: build_deploy(parameters=args, player=self.ui, speak=self.speak))
+                result = r or "Done."
+
             elif name == "flight_finder":
                 r = await loop.run_in_executor(None, lambda: flight_finder(parameters=args, player=self.ui))
                 result = r or "Done."
+
+            elif name == "analytics":
+                analytics = JarvisAnalytics()
+                action = args.get("action", "report")
+                if action == "report":
+                    result = analytics.generate_report()
+                elif action == "usage_summary":
+                    result = str(analytics.get_usage_summary(args.get("days", 7)))
+                elif action == "command_effectiveness":
+                    result = str(analytics.get_command_effectiveness())
+                elif action == "task_completion":
+                    result = str(analytics.get_task_completion_rate())
+                elif action == "most_used":
+                    result = str(analytics.get_most_used_features())
+                else:
+                    result = "Unknown analytics action"
+
+            elif name == "scheduler":
+                scheduler = SmartScheduler()
+                action = args.get("action", "list_tasks")
+                if action == "schedule":
+                    task_id = scheduler.schedule_task(
+                        args.get("title", "Unnamed Task"),
+                        args.get("description", ""),
+                        args.get("due_date", ""),
+                        args.get("priority", "normal")
+                    )
+                    result = f"Task scheduled (ID: {task_id})"
+                elif action == "recurring":
+                    task_id = scheduler.schedule_recurring(
+                        args.get("title", "Recurring Task"),
+                        args.get("frequency", "daily"),
+                        args.get("description", "")
+                    )
+                    result = f"Recurring task created (ID: {task_id})"
+                elif action == "list_tasks":
+                    tasks = get_db().get_pending_tasks()
+                    result = f"Pending tasks: {len(tasks)}\n" + "\n".join([f"• {t.get('title')}" for t in tasks[:5]])
+                elif action == "complete_task":
+                    task_id = args.get("task_id")
+                    if task_id:
+                        get_db().complete_task(task_id)
+                        result = "Task marked complete"
+                    else:
+                        result = "Task ID required"
+                else:
+                    result = "Unknown scheduler action"
+
+            elif name == "daily_briefing":
+                result = daily_briefing(parameters=args, player=self.ui)
+
+            elif name == "voice_learning":
+                learner = VoiceCommandLearner()
+                action = args.get("action", "report")
+                if action == "suggestions":
+                    result = str(learner.get_command_suggestions(args.get("partial_cmd", "")))
+                elif action == "shortcuts":
+                    result = str(learner.get_personalized_shortcuts())
+                elif action == "style":
+                    result = str(learner.get_optimal_response_style())
+                elif action == "predictions":
+                    result = str(learner.predict_next_action())
+                elif action == "report":
+                    result = str(learner.get_learning_report())
+                else:
+                    result = "Unknown voice learning action"
+
+            elif name == "emergency":
+                emergency = EmergencyProtocol()
+                action = args.get("action", "diagnostic")
+                if action == "panic":
+                    result = emergency.trigger_panic_button()
+                    self.speak(result)
+                elif action == "shutdown":
+                    result = emergency.emergency_shutdown()
+                    self.speak(result)
+                elif action == "diagnostic":
+                    result = str(emergency.system_diagnostic())
+                elif action == "recovery_options":
+                    result = "\n".join(emergency.get_quick_recovery_options())
+                elif action == "alert":
+                    emergency.send_alert(
+                        args.get("action", "general"),
+                        args.get("message", "No message"),
+                        args.get("severity", "info")
+                    )
+                    result = "Alert logged"
+                else:
+                    result = "Unknown emergency action"
+
+            elif name == "context_info":
+                context = ContextManager()
+                action = args.get("action", "context")
+                if action == "context":
+                    result = str(context.current_context)
+                elif action == "topics":
+                    result = str(context.get_topics_summary())
+                elif action == "preferences":
+                    result = str(context.get_user_preferences())
+                elif action == "conversation_history":
+                    history = context.get_conversation_history(args.get("limit", 5))
+                    result = "\n".join([f"User: {h.get('user', '')[:60]}\nAssistant: {h.get('ai', '')[:60]}\n" for h in history])
+                else:
+                    result = "Unknown context action"
+
+            elif name == "database_stats":
+                action = args.get("action", "stats")
+                db = get_db()
+                if action == "stats":
+                    result = str(db.get_statistics())
+                elif action == "export":
+                    output_path = args.get("output_path", str(Path.home() / "jarvis_export.json"))
+                    db.export_data(output_path)
+                    result = f"Data exported to {output_path}"
+                elif action == "backup":
+                    result = "Backup initiated"
+                    get_db().db.close()
+                    import shutil
+                    shutil.copy(get_db().db_path, get_db().db_path.parent / f"jarvis_backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json")
+                else:
+                    result = "Unknown database action"
+
+            elif name == "multi_search":
+                search_engine = MultiSearchEngine()
+                action = args.get("action", "search")
+                if action == "search":
+                    results = await search_engine.search_all_engines(
+                        args.get("query", ""),
+                        args.get("num_results", 10),
+                        args.get("engines", None)
+                    )
+                    result = f"Search completed. Found results from {len(results.get('sources', {}))} engines."
+                elif action == "news":
+                    results = search_engine.search_news(args.get("query", ""), args.get("num_results", 10))
+                    result = f"Found {len(results)} news articles."
+                elif action == "images":
+                    results = search_engine.search_images(args.get("query", ""), args.get("num_results", 10))
+                    result = f"Found {len(results)} images."
+                elif action == "videos":
+                    results = search_engine.search_videos(args.get("query", ""), args.get("num_results", 10))
+                    result = f"Found {len(results)} videos."
+                elif action == "research_papers":
+                    results = search_engine.search_research_papers(args.get("query", ""))
+                    result = "Research papers search completed."
+                elif action == "trending":
+                    results = search_engine.get_trending_topics()
+                    result = f"Trending topics: {', '.join(results[:5])}"
+                elif action == "advanced_research":
+                    results = search_engine.advanced_research(args.get("query", ""), args.get("depth", "medium"))
+                    result = f"Advanced research completed on '{results.get('topic', '')}'"
+                else:
+                    result = "Unknown search action"
+
+            elif name == "ai_gateway":
+                ai_gateway = AIGateway()
+                action = args.get("action", "openai")
+                if action == "openai":
+                    response = ai_gateway.query_openai(
+                        args.get("prompt", ""),
+                        args.get("model", "gpt-4-turbo")
+                    )
+                    result = response.get("response", "No response")
+                elif action == "claude":
+                    response = ai_gateway.query_claude(
+                        args.get("prompt", ""),
+                        args.get("model", "claude-3-opus-20240229")
+                    )
+                    result = response.get("response", "No response")
+                elif action == "cohere":
+                    response = ai_gateway.query_cohere(
+                        args.get("prompt", ""),
+                        args.get("model", "command-r-plus")
+                    )
+                    result = response.get("response", "No response")
+                elif action == "compare":
+                    response = ai_gateway.compare_ai_responses(args.get("prompt", ""))
+                    result = f"Compared {len(response.get('responses', {}))} AI providers."
+                elif action == "consensus":
+                    response = ai_gateway.multi_ai_consensus(args.get("prompt", ""))
+                    result = f"Consensus analysis: {response.get('consensus_statement', '')}"
+                elif action == "performance_report":
+                    response = ai_gateway.get_ai_performance_report()
+                    result = f"AI Performance Report: {len(response.get('providers', {}))} providers analyzed."
+                elif action == "batch_query":
+                    responses = ai_gateway.batch_query(args.get("prompts", []))
+                    result = f"Batch query completed: {len(responses)} responses."
+                else:
+                    result = "Unknown AI gateway action"
+
+            elif name == "ml_trainer":
+                ml_trainer = MLTrainer()
+                action = args.get("action", "train_all")
+                if action == "train_all":
+                    result = str(ml_trainer.train_all_models())
+                elif action == "train_classifier":
+                    result = str(ml_trainer.train_command_classifier())
+                elif action == "train_optimizer":
+                    result = str(ml_trainer.train_response_optimizer())
+                elif action == "train_profiler":
+                    result = str(ml_trainer.train_user_profiler())
+                elif action == "train_predictor":
+                    result = str(ml_trainer.train_predictive_engine())
+                elif action == "performance":
+                    result = str(ml_trainer.get_model_performance())
+                elif action == "export":
+                    result = str(ml_trainer.export_trained_models())
+                elif action == "load":
+                    result = str(ml_trainer.load_trained_models())
+                elif action == "insights":
+                    result = str(ml_trainer.get_learning_insights())
+                else:
+                    result = "Unknown ML trainer action"
+
+            elif name == "research":
+                research_tool = ResearchAggregator()
+                action = args.get("action", "comprehensive")
+                if action == "comprehensive":
+                    result = str(research_tool.comprehensive_research(
+                        args.get("topic", ""),
+                        args.get("depth", "deep")
+                    ))
+                elif action == "compare_sources":
+                    result = str(research_tool.compare_sources(
+                        args.get("topic", ""),
+                        args.get("num_sources", 5)
+                    ))
+                elif action == "credibility":
+                    result = str(research_tool.analyze_source_credibility(args.get("url", "")))
+                elif action == "cross_reference":
+                    result = str(research_tool.cross_reference_claims(args.get("claim", "")))
+                elif action == "trends":
+                    result = str(research_tool.identify_trends(args.get("topic", "")))
+                elif action == "expert_consensus":
+                    result = str(research_tool.expert_consensus(args.get("topic", "")))
+                elif action == "report":
+                    result = research_tool.research_report_generator(
+                        args.get("topic", ""),
+                        args.get("format", "text")
+                    )
+                elif action == "briefing":
+                    result = str(research_tool.create_research_briefing(args.get("topics", [])))
+                else:
+                    result = "Unknown research action"
 
             elif name == "shutdown_jarvis":
                 self.ui.write_log("SYS: Shutdown requested.")
@@ -727,7 +1292,7 @@ class JarvisLive:
         except Exception as e:
             result = f"Tool '{name}' failed: {e}"
             traceback.print_exc()
-            self.speak_error(name, e)
+            self.speak_error(name, str(e))
 
         if not self.ui.muted:
             self.ui.set_state("LISTENING")
@@ -740,6 +1305,9 @@ class JarvisLive:
 
     async def _send_realtime(self):
         while True:
+            if not self.out_queue or not self.session:
+                await asyncio.sleep(0.1)
+                continue
             msg = await self.out_queue.get()
             await self.session.send_realtime_input(media=msg)
 
@@ -750,12 +1318,15 @@ class JarvisLive:
         def callback(indata, frames, time_info, status):
             with self._speaking_lock:
                 jarvis_speaking = self._is_speaking
-            if not jarvis_speaking and not self.ui.muted:
+            if not jarvis_speaking and not self.ui.muted and self.out_queue:
                 data = indata.tobytes()
-                loop.call_soon_threadsafe(
-                    self.out_queue.put_nowait,
-                    {"data": data, "mime_type": "audio/pcm"}
-                )
+                try:
+                    loop.call_soon_threadsafe(
+                        self.out_queue.put_nowait,
+                        {"data": data, "mime_type": "audio/pcm"}
+                    )
+                except Exception:
+                    pass
 
         try:
             with sd.InputStream(
@@ -778,12 +1349,18 @@ class JarvisLive:
 
         try:
             while True:
+                if not self.session:
+                    await asyncio.sleep(0.1)
+                    continue
                 async for response in self.session.receive():
 
-                    if response.data:
+                    if response.data and self.audio_in_queue:
                         if self._turn_done_event and self._turn_done_event.is_set():
                             self._turn_done_event.clear()
-                        self.audio_in_queue.put_nowait(response.data)
+                        try:
+                            self.audio_in_queue.put_nowait(response.data)
+                        except Exception:
+                            pass
 
                     if response.server_content:
                         sc = response.server_content
@@ -809,10 +1386,23 @@ class JarvisLive:
 
                             full_out = " ".join(out_buf).strip()
                             if full_out:
-                                self.ui.write_log(f"Jarvis: {full_out}")
+                                self.ui.write_log(f"Assistant: {full_out}")
+                                
+                                # Log to database with context
+                                if full_in:
+                                    self.context_manager.add_interaction(
+                                        full_in, 
+                                        full_out,
+                                        metadata={'timestamp': datetime.now().isoformat()}
+                                    )
+                                    self.voice_learner.log_command(
+                                        full_in, 
+                                        'conversation',
+                                        success=True
+                                    )
                             out_buf = []
 
-                    if response.tool_call:
+                    if response.tool_call and response.tool_call.function_calls and self.session:
                         fn_responses = []
                         for fc in response.tool_call.function_calls:
                             print(f"[JARVIS] 📞 {fc.name}")
@@ -840,13 +1430,17 @@ class JarvisLive:
         try:
             while True:
                 try:
+                    if not self.audio_in_queue:
+                        await asyncio.sleep(0.1)
+                        continue
                     chunk = await asyncio.wait_for(
                         self.audio_in_queue.get(),
                         timeout=0.1
                     )
                 except asyncio.TimeoutError:
                     if (
-                        self._turn_done_event
+                        self.audio_in_queue
+                        and self._turn_done_event
                         and self._turn_done_event.is_set()
                         and self.audio_in_queue.empty()
                     ):
@@ -903,7 +1497,7 @@ class JarvisLive:
             await asyncio.sleep(3)
 
 def main():
-    ui = JarvisUI("face.png")
+    ui = JarvisUI("download.jpg")
 
     def runner():
         ui.wait_for_api_key()

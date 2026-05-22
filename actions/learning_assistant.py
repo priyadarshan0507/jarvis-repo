@@ -3,7 +3,7 @@ import sys
 from pathlib import Path
 
 try:
-    from google import genai
+    import google.generativeai as genai
 except ImportError:
     genai = None
 
@@ -20,7 +20,7 @@ def _get_model():
     if genai is None:
         raise RuntimeError("google-generativeai is not installed.")
     genai.configure(api_key=_get_api_key())
-    return genai.GenerativeModel("gemini-2.5-flash-lite")
+    return genai.GenerativeModel("gemini-2.5-flash")
 
 
 def _build_prompt(params: dict) -> str:

@@ -1,4 +1,4 @@
-﻿sounddevice
+sounddevice
 google-genai
 google-generativeai
 pillow
@@ -22,3 +22,13 @@ youtube-transcript-api
 pywinauto
 python-pptx
 pyqt6
+tinydb
+openai
+anthropic
+serpapi
+scikit-learn
+pandas
+scipy
+requests-cache
+aiohttp
+feedparser

@@ -12,9 +12,19 @@ except ImportError:
 
 _OS = platform.system()  # "Windows" | "Darwin" | "Linux"
 
-_SAFE_ROOTS: list[Path] = [
-    Path.home(),
-]
+def _get_base_dir() -> Path:
+    import sys
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).parent
+    return Path(__file__).resolve().parent.parent
+
+def _get_all_drives() -> list[Path]:
+    import string
+    if _OS == "Windows":
+        return [Path(f"{d}:\\") for d in string.ascii_uppercase if Path(f"{d}:\\").exists()]
+    return [Path("/")]
+
+_SAFE_ROOTS: list[Path] = _get_all_drives() + [Path.home()]
 
 def _is_safe_path(target: Path) -> bool:
     """Verilen path _SAFE_ROOTS içinde mi? Değilse işlemi reddet."""
@@ -79,6 +89,7 @@ def _resolve_path(raw: str) -> Path:
         "music":     _get_music(),
         "videos":    _get_videos(),
         "home":      Path.home(),
+        "jarvis_saved": _get_base_dir() / "Jarvis_Saved_Files",
     }
     lower = raw.strip().lower()
     if lower in shortcuts:

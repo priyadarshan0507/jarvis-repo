@@ -164,7 +164,7 @@ def _summarize_with_gemini(transcript: str, video_url: str) -> str:
     model = genai.GenerativeModel(
         model_name="gemini-2.5-flash",
         system_instruction=(
-            "You are JARVIS, an AI assistant. "
+            "You are an AI assistant. "
             "Summarize YouTube video transcripts clearly and concisely. "
             "Structure: 1-sentence overview, then 3-5 key points. "
             "Be direct. Address the user as 'sir'. "

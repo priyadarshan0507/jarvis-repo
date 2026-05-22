@@ -33,6 +33,12 @@ def weather_action(
     msg = f"Showing the weather for {city}, {when}, sir."
     _log(msg, player)
 
+    if player:
+        try:
+            player.write_log(f"Assistant: {msg}")
+        except Exception:
+            pass
+
     if session_memory:
         try:
             session_memory.set_last_search(query=search_query, response=msg)
@@ -46,6 +52,6 @@ def _log(message: str, player=None) -> None:
     print(f"[Weather] {message}")
     if player:
         try:
-            player.write_log(f"JARVIS: {message}")
+            player.write_log(f"Assistant: {message}")
         except Exception:
             pass

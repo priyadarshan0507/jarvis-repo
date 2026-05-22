@@ -9,8 +9,12 @@ import subprocess
 import sys
 import threading
 import time
-import hashlib
 from pathlib import Path
+
+os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
+os.environ.setdefault("QT_AUTO_SCREEN_SCALE_FACTOR", "1")
+os.environ.setdefault("QT_SCALE_FACTOR", "1")
+os.environ.setdefault("QT_DEVICE_PIXEL_RATIO", "1")
 
 import psutil
 
@@ -20,13 +24,13 @@ from PyQt6.QtCore import (
 )
 from PyQt6.QtGui import (
     QBrush, QColor, QDragEnterEvent, QDropEvent, QFont, QFontDatabase,
-    QIcon, QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
+    QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
     QRadialGradient, QShortcut,
 )
 from PyQt6.QtWidgets import (
     QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
-    QMainWindow, QPushButton, QMenu, QProgressBar, QScrollArea, QSizePolicy,
-    QSystemTrayIcon, QTextEdit, QVBoxLayout, QWidget,
+    QMainWindow, QPushButton, QScrollArea, QSizePolicy, QTextEdit,
+    QVBoxLayout, QWidget, QProgressBar,
 )
 
 def _base_dir() -> Path:
@@ -37,20 +41,6 @@ def _base_dir() -> Path:
 BASE_DIR   = _base_dir()
 CONFIG_DIR = BASE_DIR / "config"
 API_FILE   = CONFIG_DIR / "api_keys.json"
-
-
-def _hash_secret(value: str) -> str:
-    return hashlib.sha256(value.strip().encode("utf-8")).hexdigest()
-
-
-def _load_api_config() -> dict:
-    if not API_FILE.exists():
-        return {}
-    try:
-        data = json.loads(API_FILE.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
 
 _DEFAULT_W, _DEFAULT_H = 980, 700
 _MIN_W,     _MIN_H     = 820, 580
@@ -203,7 +193,10 @@ class _SysMetrics:
 
     def _get_temp(self) -> float:
         try:
-            temps = psutil.sensors_temperatures()
+            if hasattr(psutil, 'sensors_temperatures'):
+                temps = psutil.sensors_temperatures()  # type: ignore
+            else:
+                return -1.0
             candidates = ["coretemp", "k10temp", "cpu_thermal", "acpitz",
                           "cpu-thermal", "zenpower", "it8688"]
             for name in candidates:
@@ -214,7 +207,7 @@ class _SysMetrics:
             for entries in temps.values():
                 if entries:
                     return entries[0].current
-        except (AttributeError, KeyError):
+        except Exception:
             pass
         if _OS == "Darwin":
             try:
@@ -294,7 +287,7 @@ class HudCanvas(QWidget):
             import io
             img = Image.open(path).convert("RGBA")
             sz  = min(img.size)
-            img = img.resize((sz, sz), Image.Resampling.LANCZOS)
+            img = img.resize((sz, sz), Image.Resampling.LANCZOS if hasattr(Image, 'Resampling') else Image.LANCZOS)  # type: ignore
             mk  = Image.new("L", (sz, sz), 0)
             ImageDraw.Draw(mk).ellipse((2, 2, sz - 2, sz - 2), fill=255)
             img.putalpha(mk)
@@ -358,7 +351,7 @@ class HudCanvas(QWidget):
             self._blink_tick = 0
         self.update()
 
-    def paintEvent(self, _):
+    def paintEvent(self, event):  # type: ignore
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.fillRect(self.rect(), qcol(C.BG))
@@ -456,64 +449,96 @@ class HudCanvas(QWidget):
             )
             p.drawPixmap(int(cx - fsz / 2), int(cy - fsz / 2), scaled)
         else:
-            orb_r = int(fw * 0.27 * self._scale)
-            oc    = (200, 0, 50) if self.muted else (0, 60, 110)
-            for i in range(8, 0, -1):
-                r2  = int(orb_r * i / 8)
-                frc = i / 8
-                a   = max(0, min(255, int(self._halo * 1.1 * frc)))
-                p.setBrush(QBrush(QColor(int(oc[0]*frc), int(oc[1]*frc), int(oc[2]*frc), a)))
-                p.setPen(Qt.PenStyle.NoPen)
-                p.drawEllipse(QRectF(cx - r2, cy - r2, r2 * 2, r2 * 2))
-            p.setPen(QPen(qcol(C.PRI, min(255, int(self._halo * 2))), 1))
-            p.setFont(QFont("Courier New", 13, QFont.Weight.Bold))
-            p.drawText(QRectF(cx - 80, cy - 14, 160, 28),
+            # Draw Iron Man helmet face
+            self._draw_iron_man_helmet(p, cx, cy, fw, self._scale)
+
+    def _draw_iron_man_helmet(self, p: QPainter, cx: float, cy: float, fw: float, scale: float):
+        """Draw Iron Man helmet face"""
+        helmet_r = int(fw * 0.27 * scale)
+
+        # Helmet base color (metallic red-gold)
+        helmet_color = QColor(180, 50, 30) if self.muted else QColor(220, 80, 40)
+
+        # Draw helmet outline with metallic effect
+        for i in range(8, 0, -1):
+            r2 = int(helmet_r * i / 8)
+            frc = i / 8
+            a = max(0, min(255, int(self._halo * 1.1 * frc)))
+
+            # Create metallic gradient effect
+            if self.muted:
+                color = QColor(int(100 * frc), int(30 * frc), int(20 * frc), a)
+            else:
+                color = QColor(int(220 * frc), int(80 * frc), int(40 * frc), a)
+
+            p.setBrush(QBrush(color))
+            p.setPen(Qt.PenStyle.NoPen)
+
+            # Draw main helmet shape (slightly flattened at bottom)
+            helmet_height = r2 * 1.8
+            helmet_rect = QRectF(cx - r2, cy - r2 * 0.9, r2 * 2, helmet_height)
+            p.drawRoundedRect(helmet_rect, r2 * 0.3, r2 * 0.3)
+
+        # Draw eye slits (visor)
+        eye_width = helmet_r * 1.4
+        eye_height = helmet_r * 0.4
+        eye_y = cy - helmet_r * 0.3
+
+        # Left eye slit
+        eye_rect_left = QRectF(cx - eye_width/2 - eye_width*0.3, eye_y, eye_width*0.25, eye_height)
+        p.setBrush(QBrush(QColor(20, 20, 30, 200)))
+        p.setPen(QPen(QColor(255, 255, 255, 100), 1))
+        p.drawRoundedRect(eye_rect_left, 2, 2)
+
+        # Right eye slit
+        eye_rect_right = QRectF(cx + eye_width*0.05, eye_y, eye_width*0.25, eye_height)
+        p.drawRoundedRect(eye_rect_right, 2, 2)
+
+        # Arc reactor glow in center
+        reactor_r = int(helmet_r * 0.15)
+        reactor_color = QColor(0, 200, 255, int(self._halo * 0.8))
+
+        # Multiple glow rings for reactor
+        for ring in range(3):
+            ring_r = reactor_r + ring * 3
+            ring_alpha = int(self._halo * 0.6 * (1 - ring * 0.3))
+            p.setPen(QPen(QColor(0, 200, 255, ring_alpha), 2))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawEllipse(QRectF(cx - ring_r, cy + helmet_r * 0.4 - ring_r, ring_r * 2, ring_r * 2))
+
+        # Inner reactor core
+        p.setBrush(QBrush(reactor_color))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.drawEllipse(QRectF(cx - reactor_r, cy + helmet_r * 0.4 - reactor_r, reactor_r * 2, reactor_r * 2))
+
+        # Helmet details - cheek guards
+        cheek_width = helmet_r * 0.8
+        cheek_height = helmet_r * 0.4
+        cheek_y = cy + helmet_r * 0.2
+
+        # Left cheek guard
+        p.setBrush(QBrush(QColor(150, 40, 25, 180)))
+        p.setPen(QPen(QColor(255, 100, 50, 120), 1))
+        left_cheek = QRectF(cx - cheek_width, cheek_y, cheek_width, cheek_height)
+        p.drawRoundedRect(left_cheek, cheek_height * 0.5, cheek_height * 0.5)
+
+        # Right cheek guard
+        right_cheek = QRectF(cx, cheek_y, cheek_width, cheek_height)
+        p.drawRoundedRect(right_cheek, cheek_height * 0.5, cheek_height * 0.5)
+
+        # JARVIS text with metallic effect
+        p.setPen(QPen(qcol(C.PRI, min(255, int(self._halo * 2))), 1))
+        p.setFont(QFont("Courier New", 10, QFont.Weight.Bold))
+
+        # Add metallic glow effect to text
+        for offset in [(-1, -1), (1, -1), (-1, 1), (1, 1)]:
+            p.setPen(QPen(QColor(255, 150, 50, 80), 1))
+            p.drawText(QRectF(cx - 80 + offset[0], cy - 14 + offset[1], 160, 28),
                        Qt.AlignmentFlag.AlignCenter, "J.A.R.V.I.S")
 
-        # particles
-        for pt in self._particles:
-            a = max(0, min(255, int(pt[4] * 255)))
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QBrush(qcol(C.PRI, a)))
-            p.drawEllipse(QPointF(pt[0], pt[1]), 2.5, 2.5)
-
-        # status text
-        sy = cy + fw * 0.40
-        if self.muted:
-            txt, col = "⊘  MUTED",     qcol(C.MUTED_C)
-        elif self.speaking:
-            txt, col = "●  SPEAKING",  qcol(C.ACC)
-        elif self.state == "THINKING":
-            sym = "◈" if self._blink else "◇"
-            txt, col = f"{sym}  THINKING",   qcol(C.ACC2)
-        elif self.state == "PROCESSING":
-            sym = "▷" if self._blink else "▶"
-            txt, col = f"{sym}  PROCESSING", qcol(C.ACC2)
-        elif self.state == "LISTENING":
-            sym = "●" if self._blink else "○"
-            txt, col = f"{sym}  LISTENING",  qcol(C.GREEN)
-        else:
-            sym = "●" if self._blink else "○"
-            txt, col = f"{sym}  {self.state}", qcol(C.PRI)
-
-        p.setPen(QPen(col, 1))
-        p.setFont(QFont("Courier New", 11, QFont.Weight.Bold))
-        p.drawText(QRectF(0, sy, W, 26), Qt.AlignmentFlag.AlignCenter, txt)
-
-        # waveform
-        wy = sy + 30
-        N, bw = 36, 8
-        wx0 = (W - N * bw) / 2
-        for i in range(N):
-            if self.muted:
-                hgt, cl = 2, qcol(C.MUTED_C)
-            elif self.speaking:
-                hgt = random.randint(3, 20)
-                cl  = qcol(C.PRI) if hgt > 12 else qcol(C.PRI_DIM)
-            else:
-                hgt = int(3 + 2 * math.sin(self._tick * 0.09 + i * 0.6))
-                cl  = qcol(C.BORDER_B)
-            p.fillRect(QRectF(wx0 + i * bw, wy + 20 - hgt, bw - 1, hgt), cl)
+        p.setPen(QPen(qcol(C.PRI, min(255, int(self._halo * 2))), 1))
+        p.drawText(QRectF(cx - 80, cy - 14, 160, 28),
+                   Qt.AlignmentFlag.AlignCenter, "J.A.R.V.I.S")
 
 class MetricBar(QWidget):
 
@@ -531,7 +556,7 @@ class MetricBar(QWidget):
         self._text  = text
         self.update()
 
-    def paintEvent(self, _):
+    def paintEvent(self, event):  # type: ignore
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         W, H = self.width(), self.height()
@@ -621,11 +646,12 @@ class LogWidget(QTextEdit):
         self._text   = self._queue.pop(0)
         self._pos    = 0
         tl = self._text.lower()
-        if   tl.startswith("you:"):    self._tag = "you"
-        elif tl.startswith("jarvis:"): self._tag = "ai"
-        elif tl.startswith("file:"):   self._tag = "file"
-        elif "err" in tl:              self._tag = "err"
-        else:                          self._tag = "sys"
+        if   tl.startswith("you:"):       self._tag = "you"
+        elif tl.startswith("assistant:"): self._tag = "ai"
+        elif tl.startswith("jarvis:"):     self._tag = "ai"
+        elif tl.startswith("file:"):      self._tag = "file"
+        elif "err" in tl:                 self._tag = "err"
+        else:                               self._tag = "sys"
         self._tmr.start(6)
 
     def _step(self):
@@ -713,31 +739,31 @@ class FileDropZone(QWidget):
         self._dash_offset = (self._dash_offset + 0.8) % 20
         self._canvas.update()
 
-    def dragEnterEvent(self, a0: QDragEnterEvent):
-        if a0.mimeData() and a0.mimeData().hasUrls():
-            e.acceptProposedAction()
+    def dragEnterEvent(self, event: QDragEnterEvent):  # type: ignore
+        if event.mimeData().hasUrls():  # type: ignore
+            event.acceptProposedAction()
             self._drag_over = True; self._canvas.update()
 
-    def dragLeaveEvent(self, a0):
+    def dragLeaveEvent(self, event):  # type: ignore
         self._drag_over = False; self._canvas.update()
 
-    def dropEvent(self, e: QDropEvent):
+    def dropEvent(self, event: QDropEvent):  # type: ignore
         self._drag_over = False
-        urls = e.mimeData().urls()
+        urls = event.mimeData().urls()  # type: ignore
         if urls:
             path = urls[0].toLocalFile()
             if Path(path).is_file():
                 self._set_file(path)
         self._canvas.update()
 
-    def mousePressEvent(self, e):
-        if e.button() == Qt.MouseButton.LeftButton:
+    def mousePressEvent(self, event):  # type: ignore
+        if event.button() == Qt.MouseButton.LeftButton:
             self._browse()
 
-    def enterEvent(self, a0):
+    def enterEvent(self, event):  # type: ignore
         self._hovering = True; self._canvas.update()
 
-    def leaveEvent(self, a0):
+    def leaveEvent(self, event):  # type: ignore
         self._hovering = False; self._canvas.update()
 
     def current_file(self) -> str | None:
@@ -772,7 +798,7 @@ class _DropCanvas(QWidget):
         super().__init__(zone)
         self._z = zone
 
-    def paintEvent(self, _):
+    def paintEvent(self, event):  # type: ignore
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         z    = self._z
@@ -825,8 +851,9 @@ class _DropCanvas(QWidget):
         p.drawText(QRectF(0, cy + 12, W, 16), Qt.AlignmentFlag.AlignCenter, "Release to load")
 
     def _paint_file(self, p, W, H):
-        if self._z._current_file is not None:
-            path = Path(self._z._current_file)
+        if not self._z._current_file:
+            return
+        path = Path(self._z._current_file)
         cat  = _file_category(path)
         icon, icon_col = _FILE_ICONS.get(cat, _FILE_ICONS["unknown"])
         size_str = _fmt_size(path.stat().st_size)
@@ -863,16 +890,16 @@ class _DropCanvas(QWidget):
         p.setPen(QPen(qcol(C.RED, 180), 1))
         p.drawText(QRectF(W - 34, 0, 28, H), Qt.AlignmentFlag.AlignCenter, "✕")
 
-    def mousePressEvent(self, e):
+    def mousePressEvent(self, event):  # type: ignore
         z = self._z
-        if z._current_file and e.pos().x() > self.width() - 34:
+        if z._current_file and event.pos().x() > self.width() - 34:
             z.clear_file()
         else:
-            z.mousePressEvent(e)
+            z.mousePressEvent(event)
 
 
 class SetupOverlay(QWidget):
-    done = pyqtSignal(str, str, str, str)
+    done = pyqtSignal(str, str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -952,40 +979,6 @@ class SetupOverlay(QWidget):
         self._sel(detected)
         layout.addSpacing(12)
 
-        layout.addWidget(_lbl("OWNER NAME", 8, color=C.TEXT_DIM,
-                               align=Qt.AlignmentFlag.AlignLeft))
-        self._owner_input = QLineEdit()
-        self._owner_input.setPlaceholderText("Your name")
-        self._owner_input.setFont(QFont("Courier New", 10))
-        self._owner_input.setFixedHeight(32)
-        self._owner_input.setText(Path.home().name.title())
-        self._owner_input.setStyleSheet(f"""
-            QLineEdit {{
-                background: #000d12; color: {C.TEXT};
-                border: 1px solid {C.BORDER}; border-radius: 3px; padding: 4px 8px;
-            }}
-            QLineEdit:focus {{ border: 1px solid {C.PRI}; }}
-        """)
-        layout.addWidget(self._owner_input)
-        layout.addSpacing(8)
-
-        layout.addWidget(_lbl("PRIVATE ACCESS CODE", 8, color=C.TEXT_DIM,
-                               align=Qt.AlignmentFlag.AlignLeft))
-        self._secret_input = QLineEdit()
-        self._secret_input.setEchoMode(QLineEdit.EchoMode.Password)
-        self._secret_input.setPlaceholderText("Secret code only you know")
-        self._secret_input.setFont(QFont("Courier New", 10))
-        self._secret_input.setFixedHeight(32)
-        self._secret_input.setStyleSheet(f"""
-            QLineEdit {{
-                background: #000d12; color: {C.TEXT};
-                border: 1px solid {C.BORDER}; border-radius: 3px; padding: 4px 8px;
-            }}
-            QLineEdit:focus {{ border: 1px solid {C.PRI}; }}
-        """)
-        layout.addWidget(self._secret_input)
-        layout.addSpacing(12)
-
         init_btn = QPushButton("▸  INITIALISE SYSTEMS")
         init_btn.setFont(QFont("Courier New", 10, QFont.Weight.Bold))
         init_btn.setFixedHeight(36)
@@ -1025,176 +1018,13 @@ class SetupOverlay(QWidget):
 
     def _submit(self):
         key = self._key_input.text().strip()
-        owner = self._owner_input.text().strip()
-        secret = self._secret_input.text().strip()
-
         if not key:
             self._key_input.setStyleSheet(
                 self._key_input.styleSheet() +
                 f" QLineEdit {{ border: 1px solid {C.RED}; }}"
             )
             return
-
-        if not owner:
-            self._owner_input.setStyleSheet(
-                self._owner_input.styleSheet() +
-                f" QLineEdit {{ border: 1px solid {C.RED}; }}"
-            )
-            return
-
-        if not secret:
-            self._secret_input.setStyleSheet(
-                self._secret_input.styleSheet() +
-                f" QLineEdit {{ border: 1px solid {C.RED}; }}"
-            )
-            return
-
-        self.done.emit(key, owner, secret, self._sel_os)
-
-
-class LoginOverlay(QWidget):
-    done = pyqtSignal()
-
-    def __init__(self, parent=None, owner_name: str = "Owner"):
-        super().__init__(parent)
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setStyleSheet(f"""
-            LoginOverlay {{
-                background: rgba(0, 6, 10, 245);
-                border: 1px solid {C.BORDER_B};
-                border-radius: 6px;
-            }}
-        """)
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(30, 22, 30, 22)
-        layout.setSpacing(10)
-
-        def _lbl(txt, font_size=9, bold=False, color=C.PRI,
-                 align=Qt.AlignmentFlag.AlignCenter):
-            w = QLabel(txt)
-            w.setAlignment(align)
-            w.setFont(QFont("Courier New", font_size,
-                            QFont.Weight.Bold if bold else QFont.Weight.Normal))
-            w.setStyleSheet(f"color: {color}; background: transparent;")
-            return w
-
-        layout.addWidget(_lbl("🔒 PRIVATE ACCESS", 14, True))
-        layout.addWidget(_lbl(
-            f"Welcome back, {owner_name}. Enter your secret code to unlock the assistant.",
-            9, False, C.TEXT_DIM
-        ))
-        layout.addSpacing(10)
-
-        self._secret_input = QLineEdit()
-        self._secret_input.setEchoMode(QLineEdit.EchoMode.Password)
-        self._secret_input.setPlaceholderText("Enter your secret access code")
-        self._secret_input.setFont(QFont("Courier New", 10))
-        self._secret_input.setFixedHeight(34)
-        self._secret_input.setStyleSheet(f"""
-            QLineEdit {{
-                background: #000d12; color: {C.TEXT};
-                border: 1px solid {C.BORDER}; border-radius: 4px; padding: 4px 8px;
-            }}
-            QLineEdit:focus {{ border: 1px solid {C.PRI}; }}
-        """)
-        layout.addWidget(self._secret_input)
-
-        login_btn = QPushButton("▸  UNLOCK ASSISTANT")
-        login_btn.setFont(QFont("Courier New", 10, QFont.Weight.Bold))
-        login_btn.setFixedHeight(38)
-        login_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        login_btn.setStyleSheet(f"""
-            QPushButton {{
-                background: transparent; color: {C.PRI};
-                border: 1px solid {C.PRI_DIM}; border-radius: 4px;
-            }}
-            QPushButton:hover {{ background: {C.PRI_GHO}; border: 1px solid {C.PRI}; }}
-        """)
-        login_btn.clicked.connect(self._submit)
-        layout.addWidget(login_btn)
-
-    def _submit(self):
-        secret = self._secret_input.text().strip()
-        if not secret:
-            self._secret_input.setStyleSheet(
-                self._secret_input.styleSheet() +
-                f" QLineEdit {{ border: 1px solid {C.RED}; }}"
-            )
-            return
-
-        config = _load_api_config()
-        if config.get("owner_code_hash") != _hash_secret(secret):
-            self._secret_input.setStyleSheet(
-                self._secret_input.styleSheet() +
-                f" QLineEdit {{ border: 1px solid {C.RED}; }}"
-            )
-            self._secret_input.clear()
-            return
-
-        self.done.emit()
-
-
-class WelcomeOverlay(QWidget):
-    done = pyqtSignal()
-
-    def __init__(self, parent=None, owner_name: str = "Owner"):
-        super().__init__(parent)
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setStyleSheet(f"""
-            WelcomeOverlay {{
-                background: rgba(1, 9, 15, 245);
-                border: 1px solid {C.BORDER_B};
-                border-radius: 8px;
-            }}
-        """)
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(30, 20, 30, 20)
-        layout.setSpacing(12)
-
-        def _lbl(txt, font_size=10, bold=False, color=C.TEXT, align=Qt.AlignmentFlag.AlignLeft):
-            w = QLabel(txt)
-            w.setWordWrap(True)
-            w.setAlignment(align)
-            w.setFont(QFont("Courier New", font_size,
-                            QFont.Weight.Bold if bold else QFont.Weight.Normal))
-            w.setStyleSheet(f"color: {color}; background: transparent;")
-            return w
-
-        layout.addWidget(_lbl(f"Welcome back, {owner_name}!", 14, True, C.ACC))
-        layout.addWidget(_lbl(
-            "Your private assistant is ready to help with voice commands, study planning, system control, and daily focus.",
-            9, False, C.TEXT_DIM
-        ))
-
-        features = [
-            "🔊 Clear voice interaction and Gemini audio output",
-            "🛡️ Private access code so only you can open it",
-            "🌙 Runs in the tray when the window is closed",
-            "📚 Study buddy, project coach, and smart computer assistant"
-        ]
-        for item in features:
-            layout.addWidget(_lbl(item, 9, False, C.TEXT_MED))
-
-        layout.addSpacing(8)
-        cont_btn = QPushButton("▸  START MARK XXXIX")
-        cont_btn.setFont(QFont("Courier New", 10, QFont.Weight.Bold))
-        cont_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        cont_btn.setFixedHeight(36)
-        cont_btn.setStyleSheet(f"""
-            QPushButton {{
-                background: {C.PRI}; color: {C.DARK};
-                border: none; border-radius: 5px;
-            }}
-            QPushButton:hover {{ background: {C.ACC}; }}
-        """)
-        cont_btn.clicked.connect(self.done.emit)
-        layout.addWidget(cont_btn)
-
-    def showEvent(self, a0):
-        super().showEvent(event)
-        self.setFocus()
+        self.done.emit(key, self._sel_os)
 
 
 class MainWindow(QMainWindow):
@@ -1208,13 +1038,12 @@ class MainWindow(QMainWindow):
         self.resize(_DEFAULT_W, _DEFAULT_H)
 
         screen = QApplication.primaryScreen()
-        if screen is None:
-            return
-        available = screen.availableGeometry()
-        self.move(
-            (available.width()  - _DEFAULT_W) // 2,
-            (available.height() - _DEFAULT_H) // 2,
-        )
+        if screen:
+            geom = screen.availableGeometry()
+            self.move(
+                (geom.width()  - _DEFAULT_W) // 2,
+                (geom.height() - _DEFAULT_H) // 2,
+            )
 
         self.on_text_command  = None
         self._muted           = False
@@ -1260,20 +1089,9 @@ class MainWindow(QMainWindow):
         self._log_sig.connect(self._log.append_log)
         self._state_sig.connect(self._apply_state)
 
-        self._tray_icon: QSystemTrayIcon | None = None
-        self._setup_tray(face_path)
-
-        self._overlay: QWidget | None = None
-        self._owner_name = ""
-        self._ready = False
-
-        config = _load_api_config()
-        if self._is_config_complete(config):
-            self._owner_name = config.get("owner_name", "")
-            if self._owner_name:
-                self.setWindowTitle(f"J.A.R.V.I.S — MARK XXXIX | {self._owner_name}")
-            self._show_login()
-        else:
+        self._overlay: SetupOverlay | None = None
+        self._ready = self._check_config()
+        if not self._ready:
             self._show_setup()
 
         sc_mute = QShortcut(QKeySequence("F4"), self)
@@ -1287,15 +1105,14 @@ class MainWindow(QMainWindow):
         else:
             self.showFullScreen()
 
-    def resizeEvent(self, a0):
+    def resizeEvent(self, event):  # type: ignore
         super().resizeEvent(event)
         if self._overlay and self._overlay.isVisible():
             ow, oh = 460, 390
             cw = self.centralWidget()
-            if cw is not None:
             self._overlay.setGeometry(
-                (cw.width()  - ow) // 2,
-                (cw.height() - oh) // 2,
+                (cw.width()  - ow) // 2,  # type: ignore
+                (cw.height() - oh) // 2,  # type: ignore
                 ow, oh,
             )
 
@@ -1641,154 +1458,39 @@ class MainWindow(QMainWindow):
         self.hud.state    = state
         self.hud.speaking = (state == "SPEAKING")
 
-    def _show_notification(self, title: str, body: str):
-        if self._tray_icon:
-            self._tray_icon.showMessage(title, body, QSystemTrayIcon.MessageIcon.Information, 5000)
-
-    def _setup_tray(self, face_path: str):
-        if not QSystemTrayIcon.isSystemTrayAvailable():
-            return
-        icon = QIcon(str(face_path)) if Path(face_path).exists() else QIcon()
-        menu = QMenu()
-        menu.addAction("Show MARK").triggered.connect(self._show_from_tray)
-        menu.addAction("Hide MARK").triggered.connect(self.hide)
-        menu.addSeparator()
-        menu.addAction("Daily Health Check").triggered.connect(self._tray_daily_health)
-        menu.addAction("Create Desktop Shortcut").triggered.connect(self._tray_create_shortcut)
-        menu.addAction("Enable Auto Start").triggered.connect(self._tray_enable_autostart)
-        menu.addSeparator()
-        menu.addAction("Quit MARK").triggered.connect(QApplication.quit)
-
-        tray = QSystemTrayIcon(icon, self)
-        tray.setToolTip("J.A.R.V.I.S MARK XXXIX")
-        tray.setContextMenu(menu)
-        tray.activated.connect(self._tray_activated)
-        tray.show()
-        self._tray_icon = tray
-
-    def _show_from_tray(self):
-        self.show()
-        self.raise_()
-        self.activateWindow()
-
-    def _tray_activated(self, reason):
-        if reason == QSystemTrayIcon.ActivationReason.Trigger:
-            self._show_from_tray()
-
-    def _tray_daily_health(self):
+    def _check_config(self) -> bool:
+        if not API_FILE.exists(): return False
         try:
-            from actions import computer_settings
-            text = computer_settings.system_health()
-            self._log.append_log(f"SYS: {text}")
-            self._show_notification("Daily Health Check", text)
-        except Exception as e:
-            self._log.append_log(f"SYS: Daily health check failed: {e}")
-
-    def _tray_create_shortcut(self):
-        try:
-            from actions import computer_settings
-            text = computer_settings.create_desktop_shortcut()
-            self._log.append_log(f"SYS: {text}")
-            self._show_notification("Desktop Shortcut", text)
-        except Exception as e:
-            self._log.append_log(f"SYS: Shortcut creation failed: {e}")
-
-    def _tray_enable_autostart(self):
-        try:
-            from actions import computer_settings
-            text = computer_settings.enable_autostart()
-            self._log.append_log(f"SYS: {text}")
-            self._show_notification("Auto Start", text)
-        except Exception as e:
-            self._log.append_log(f"SYS: Auto-start failed: {e}")
-
-    def closeEvent(self, a0):
-        if self._tray_icon and self._tray_icon.isVisible():
-            self.hide()
-            self._show_notification("MARK hidden", "MARK is running in the system tray.")
-            self._log.append_log("SYS: MARK hidden to system tray.")
-            event.ignore()
-            return
-        super().closeEvent(event)
-
-    def _is_config_complete(self, config: dict) -> bool:
-        return bool(
-            config.get("gemini_api_key") and
-            config.get("os_system") and
-            config.get("owner_name") and
-            config.get("owner_code_hash")
-        )
-
-    def _show_login(self):
-        self._overlay = LoginOverlay(self.centralWidget(), owner_name=self._owner_name or "Owner")
-        cw = self.centralWidget()
-        ow, oh = 460, 300
-        self._overlay.setGeometry(
-            (cw.width()  - ow) // 2,
-            (cw.height() - oh) // 2,
-            ow, oh,
-        )
-        self._overlay.done.connect(self._on_login_done)
-        self._overlay.show()
+            d = json.loads(API_FILE.read_text(encoding="utf-8"))
+            return bool(d.get("gemini_api_key")) and bool(d.get("os_system"))
+        except Exception:
+            return False
 
     def _show_setup(self):
         ov = SetupOverlay(self.centralWidget())
         cw = self.centralWidget()
         ow, oh = 460, 390
         ov.setGeometry(
-            (cw.width()  - ow) // 2,
-            (cw.height() - oh) // 2,
+            (cw.width()  - ow) // 2,  # type: ignore
+            (cw.height() - oh) // 2,  # type: ignore
             ow, oh,
         )
         ov.done.connect(self._on_setup_done)
         ov.show()
         self._overlay = ov
 
-    def _on_setup_done(self, key: str, owner_name: str, secret: str, os_name: str):
+    def _on_setup_done(self, key: str, os_name: str):
         os.makedirs(CONFIG_DIR, exist_ok=True)
-        owner_name = owner_name.strip() or Path.home().name
-        config = {
-            "gemini_api_key": key,
-            "os_system": os_name,
-            "owner_name": owner_name,
-            "owner_code_hash": _hash_secret(secret),
-            "voice_name": "Charon",
-        }
-        API_FILE.write_text(json.dumps(config, indent=4), encoding="utf-8")
-        self._owner_name = owner_name
-        self.setWindowTitle(f"J.A.R.V.I.S — MARK XXXIX | {self._owner_name}")
-        self._ready = True
-        if self._overlay:
-            self._overlay.hide()
-            self._overlay = None
-        self._apply_state("LISTENING")
-        self._log.append_log(f"SYS: Initialised. Owner={self._owner_name}. OS={os_name.upper()}. JARVIS online.")
-
-    def _on_login_done(self):
-        self._ready = True
-        if self._overlay:
-            self._overlay.hide()
-            self._overlay = None
-        self._show_welcome()
-
-    def _show_welcome(self):
-        self._overlay = WelcomeOverlay(self.centralWidget(), owner_name=self._owner_name or "Owner")
-        cw = self.centralWidget()
-        ow, oh = 520, 320
-        self._overlay.setGeometry(
-            (cw.width()  - ow) // 2,
-            (cw.height() - oh) // 2,
-            ow, oh,
+        API_FILE.write_text(
+            json.dumps({"gemini_api_key": key, "os_system": os_name}, indent=4),
+            encoding="utf-8",
         )
-        self._overlay.done.connect(self._on_welcome_done)
-        self._overlay.show()
-
-    def _on_welcome_done(self):
+        self._ready = True
         if self._overlay:
             self._overlay.hide()
             self._overlay = None
         self._apply_state("LISTENING")
-        self._log.append_log(f"SYS: Owner {self._owner_name} authenticated. JARVIS online.")
+        self._log.append_log(f"SYS: Initialised. OS={os_name.upper()}. JARVIS online.")
 
 class _RootShim:
     def __init__(self, app: QApplication):
@@ -1801,7 +1503,7 @@ class _RootShim:
 
 class JarvisUI:
     def __init__(self, face_path: str, size=None):
-        self._app = QApplication.instance() or QApplication(sys.argv)
+        self._app: QApplication = QApplication.instance() or QApplication(sys.argv)  # type: ignore
         self._app.setStyle("Fusion")
         self._win = MainWindow(face_path)
         self._win.show()
