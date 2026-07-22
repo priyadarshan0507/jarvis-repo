@@ -1,0 +1,47 @@
+# Python cache and environment files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+venv/
+.venv/
+ENV/
+env/
+
+# Distribution / packaging
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# IDE files
+.vscode/
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Logs and database
+*.log
+jarvis.json
+
+# Local credentials/config
+config/api_keys.json
+memory/long_term.json
+
+# Backup files
+*~
+*.bak
+
+# Ignore generated files
+*.pyc
+*.pyo
+*.pyd
+
+# ignore local downloaded / saved
+Jarvis_Saved_Files/
