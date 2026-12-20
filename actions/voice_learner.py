@@ -24,7 +24,7 @@ class VoiceCommandLearner:
     
     def get_command_suggestions(self, partial_input: str) -> List[str]:
         """Suggest commands based on user's command history"""
-        commands = self.db.db.table('voice_commands').all()
+        commands = self.db.get_recent_voice_commands(limit=500)
         suggestions = []
         
         for cmd in commands:
@@ -38,7 +38,7 @@ class VoiceCommandLearner:
     
     def get_personalized_shortcuts(self) -> Dict[str, str]:
         """Get user's most-used command shortcuts"""
-        commands = self.db.db.table('voice_commands').all()
+        commands = self.db.get_recent_voice_commands(limit=500)
         counter = Counter([c.get('action') for c in commands])
         
         shortcuts = {}
@@ -70,7 +70,7 @@ class VoiceCommandLearner:
     
     def predict_next_action(self) -> List[Tuple[str, float]]:
         """Predict what the user might want to do next"""
-        commands = self.db.db.table('voice_commands').all()
+        commands = self.db.get_recent_voice_commands(limit=500)
         
         if len(commands) < 3:
             return []
@@ -96,7 +96,7 @@ class VoiceCommandLearner:
     def get_learning_report(self) -> Dict:
         """Generate learning analytics report"""
         stats = self.db.get_command_stats()
-        effectiveness = self.db.db.table('voice_commands').all()
+        effectiveness = self.db.get_recent_voice_commands(limit=1000)
         
         success_count = len([c for c in effectiveness if c.get('success')])
         total_count = len(effectiveness)

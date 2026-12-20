@@ -804,6 +804,47 @@ def file_processor(parameters: dict, player=None, speak=None) -> str:
         except Exception as e:
             return f"Unknown file type ({path.suffix}). Could not process: {e}"
 
+    if action == "reference_generate":
+        try:
+            content = ""
+            if file_type == "pdf":
+                try:
+                    import pdfplumber
+                    with pdfplumber.open(path) as pdf:
+                        content = "\n".join([(p.extract_text() or "") for p in pdf.pages])
+                except ImportError:
+                    import PyPDF2
+                    with open(path, "rb") as f:
+                        reader = PyPDF2.PdfReader(f)
+                        content = "\n".join([p.extract_text() for p in reader.pages])
+            elif file_type == "docx":
+                try:
+                    from docx import Document
+                    content = "\n".join(p.text for p in Document(path).paragraphs)
+                except ImportError:
+                    content = "python-docx not installed."
+            else:
+                content = path.read_text(encoding="utf-8", errors="ignore")
+
+            content = content[:50000] # Limit size for prompt
+            model = _gemini_client()
+            prompt = (
+                f"You are a helpful AI assistant. The user wants you to use the provided document as a REFERENCE to generate a NEW document based on their instructions.\n\n"
+                f"1. Analyze the reference document to understand its format, tone, and how it was created.\n"
+                f"2. Follow the user's instructions to create the new content.\n\n"
+                f"User Instruction: {instruction}\n\n"
+                f"--- REFERENCE DOCUMENT BEGIN ---\n{content}\n--- REFERENCE DOCUMENT END ---\n\n"
+                f"Output only the final generated content."
+            )
+            response = model.generate_content(prompt)
+            result = response.text.strip()
+
+            out_path = _output_path(path, "generated", ".md")
+            out_path.write_text(result, encoding="utf-8")
+            return f"Generated new file based on reference document.\nSaved to: {out_path.name}\nPreview:\n{result[:500]}..."
+        except Exception as e:
+            return f"Reference generation failed: {e}"
+
     dispatch = {
         "image":   _process_image,
         "pdf":     _process_pdf,

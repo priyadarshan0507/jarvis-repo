@@ -29,7 +29,7 @@ for f in sorted(files):
 if errors:
     print(f'\n{len(errors)} ERRORS FOUND:\n')
     for f, err in errors:
-        print(f'❌ {f}')
+        print(f'X {f}')
         print(f'   {err}\n')
 else:
-    print('✓ All source files compiled successfully!')
+    print('OK All source files compiled successfully!')

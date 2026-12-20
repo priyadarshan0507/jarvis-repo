@@ -25,7 +25,7 @@ class SimpleTest(QMainWindow):
         layout = QVBoxLayout(central)
 
         # Create HUD canvas with download.jpg
-        self.canvas = HudCanvas("download.jpg")
+        self.canvas = HudCanvas()
         layout.addWidget(self.canvas)
 
         # Add status label

@@ -27,6 +27,14 @@ It's not just an assistant — it's an extension of your digital life.
 | 🧠 Persistent Memory | Deeply remembers your projects, preferences, and personal context |
 | ⌨️ Hybrid Input | Seamlessly switch between keyboard typing and voice commands |
 
+### Computer Science Association Secretary Mode
+
+JARVIS can act as your CSA secretary and personal assistant. Ask for a meeting
+agenda, minutes template, event announcement, or secretary portfolio entry.
+Use the existing scheduler for action items, deadlines, recurring association
+responsibilities, and personal reminders; use the daily briefing for a combined
+CSA and personal overview.
+
 ---
 
 ## 🆕 What's New in XXXIX
@@ -62,6 +70,10 @@ installer_windows.bat
 This creates `dist\MARK_XXXIX` and the installer `dist\MARK_XXXIX_Installer.exe`.
 
 > ⚠️ **Installation Note:** To keep the repository lightweight, some OS-specific dependencies are not bundled in `requirements.txt`. If you run into a `ModuleNotFoundError`, simply install the missing package via `pip install <module_name>` for your specific system.
+
+For safer local configuration, set `GEMINI_API_KEY` in the environment instead
+of storing the key in a file. The UI still supports `config/api_keys.json` for
+first-time setup.
 
 ---
 

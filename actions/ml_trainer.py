@@ -101,6 +101,93 @@ class MLTrainer:
         except Exception as e:
             return {"error": str(e), "model": "command_classifier"}
 
+    def train_weekly_intent_classifier(self, recent_limit: int = 200) -> Dict[str, Any]:
+        """
+        Train an intent classifier from recent conversations.
+
+        This uses recent user messages as features and derives intent labels from
+        simple heuristics plus nearby executed commands when available.
+        """
+        try:
+            if not RandomForestClassifier:
+                return {"error": "scikit-learn not installed"}
+
+            conversations = self._get_conversation_data(limit=recent_limit)
+            if len(conversations) < 10:
+                return {"status": "Not enough recent conversation data. Need at least 10 interactions."}
+
+            texts: List[str] = []
+            labels: List[str] = []
+
+            for conv in conversations:
+                user_text = str(conv.get("user", "")).strip()
+                if not user_text:
+                    continue
+                intent = self._infer_intent_from_text(user_text, conv.get("metadata", {}))
+                texts.append(user_text)
+                labels.append(intent)
+
+            if len(texts) < 10:
+                return {"status": "Not enough usable conversation samples.", "samples": len(texts)}
+
+            if len(set(labels)) < 2:
+                return {
+                    "status": "Not enough intent diversity. Need at least 2 distinct intents.",
+                    "samples": len(texts)
+                }
+
+            if not self.vectorizer:
+                self.vectorizer = TfidfVectorizer(max_features=200, stop_words="english")
+            X = self.vectorizer.fit_transform(texts).toarray()
+
+            label_encoder = LabelEncoder()
+            y = label_encoder.fit_transform(labels)
+
+            clf = RandomForestClassifier(n_estimators=150, random_state=42)
+            clf.fit(X, y)
+
+            accuracy = clf.score(X, y)
+            self.models["weekly_intent_classifier"] = {
+                "classifier": clf,
+                "label_encoder": label_encoder,
+            }
+            self.model_performance["weekly_intent_classifier"] = accuracy
+            self.last_training = datetime.now()
+            self.db.update_setting("weekly_intent_last_training", self.last_training.isoformat())
+
+            return {
+                "model": "weekly_intent_classifier",
+                "status": "trained",
+                "accuracy": f"{accuracy * 100:.2f}%",
+                "samples": len(texts),
+                "intents": sorted(set(labels)),
+                "timestamp": datetime.now().isoformat(),
+            }
+        except Exception as e:
+            return {"error": str(e), "model": "weekly_intent_classifier"}
+
+    def auto_retrain_weekly(self, force: bool = False) -> Dict[str, Any]:
+        """Run weekly retraining if enough time has passed."""
+        try:
+            last_training_raw = self.db.get_setting("weekly_intent_last_training", "")
+            if not force and last_training_raw:
+                try:
+                    last_training = datetime.fromisoformat(last_training_raw)
+                    if (datetime.now() - last_training).days < 7:
+                        return {
+                            "status": "skipped",
+                            "reason": "Weekly retrain already ran within 7 days.",
+                            "last_training": last_training_raw,
+                        }
+                except Exception:
+                    pass
+
+            result = self.train_weekly_intent_classifier()
+            result["schedule"] = "weekly"
+            return result
+        except Exception as e:
+            return {"error": str(e), "model": "weekly_intent_classifier"}
+
     def train_response_optimizer(self) -> Dict[str, Any]:
         """
         Train model to optimize response generation based on user preferences
@@ -231,7 +318,10 @@ class MLTrainer:
             results["models"][model_name] = train_func()
         
         results["overall_status"] = "training_complete"
-        results["total_models_trained"] = len([m for m in results["models"] if m.get("status") == "trained"])
+        results["total_models_trained"] = len([
+            m for m in results["models"].values()
+            if isinstance(m, dict) and m.get("status") == "trained"
+        ])
         
         return results
 
@@ -340,18 +430,44 @@ class MLTrainer:
     def _get_command_data(self, limit: int = 100) -> List[Dict]:
         """Retrieve command data from database"""
         try:
-            table = self.db.db.table('voice_commands')
-            return list(table.all())[-limit:]
+            return self.db.get_recent_voice_commands(limit=limit)
         except Exception:
             return []
 
     def _get_conversation_data(self, limit: int = 50) -> List[Dict]:
         """Retrieve conversation data from database"""
         try:
-            table = self.db.db.table('conversations')
-            return list(table.all())[-limit:]
+            return self.db.get_recent_conversations(limit=limit)
         except Exception:
             return []
+
+    def _infer_intent_from_text(self, text: str, metadata: Dict[str, Any]) -> str:
+        """Infer a coarse intent label from a recent user message."""
+        lowered = text.lower()
+        focus = str(metadata.get("focus", "")).lower() if isinstance(metadata, dict) else ""
+
+        intent_rules = [
+            ("weather", ["weather", "temperature", "forecast", "rain", "sunny"], "weather_report"),
+            ("open_app", ["open ", "launch ", "start ", "run app", "open app"], "open_app"),
+            ("send_message", ["message", "text ", "whatsapp", "telegram", "send to"], "send_message"),
+            ("reminder", ["remind", "reminder", "remember at", "schedule reminder"], "reminder"),
+            ("search", ["search", "find", "look up", "google", "bing"], "web_search"),
+            ("file", ["file", "folder", "move", "copy", "rename", "delete"], "file_controller"),
+            ("browser", ["browser", "website", "tab", "page", "open url"], "browser_control"),
+            ("youtube", ["youtube", "video", "watch"], "youtube_video"),
+            ("code", ["code", "python", "script", "build", "debug"], "code_helper"),
+            ("research", ["research", "compare sources", "verify", "analysis"], "research"),
+            ("scheduler", ["schedule", "task", "todo", "calendar"], "scheduler"),
+        ]
+
+        for _, keywords, label in intent_rules:
+            if any(keyword in lowered for keyword in keywords):
+                return label
+
+        if focus:
+            return f"focus_{focus.replace(' ', '_')}"
+
+        return "general_conversation"
 
     def _extract_user_patterns(self) -> Dict[str, Any]:
         """Extract patterns from user behavior"""

@@ -24,7 +24,7 @@ from PyQt6.QtCore import (
 )
 from PyQt6.QtGui import (
     QBrush, QColor, QDragEnterEvent, QDropEvent, QFont, QFontDatabase,
-    QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
+    QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen,
     QRadialGradient, QShortcut,
 )
 from PyQt6.QtWidgets import (
@@ -37,6 +37,15 @@ def _base_dir() -> Path:
     if getattr(sys, "frozen", False):
         return Path(sys.executable).parent
     return Path(__file__).resolve().parent
+
+
+def _is_configured_api_key(value) -> bool:
+    key = str(value or "").strip()
+    return bool(key) and key.casefold() not in {
+        "your_api_key_here",
+        "your_gemini_api_key",
+    }
+
 
 BASE_DIR   = _base_dir()
 CONFIG_DIR = BASE_DIR / "config"
@@ -251,7 +260,9 @@ class _SysMetrics:
 _metrics = _SysMetrics()
 
 class HudCanvas(QWidget):
-    def __init__(self, face_path: str, parent=None):
+    command_requested = pyqtSignal(str)
+
+    def __init__(self, parent=None):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self.setMinimumSize(300, 300)
@@ -274,29 +285,13 @@ class HudCanvas(QWidget):
         self._blink      = True
         self._blink_tick = 0
         self._particles: list[list[float]] = []
-        self._face_px: QPixmap | None = None
-        self._load_face(face_path)
+        self._hover_card = -1
+        self._orbit = 0.0
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
 
         self._tmr = QTimer(self)
         self._tmr.timeout.connect(self._step)
         self._tmr.start(16)
-
-    def _load_face(self, path: str):
-        try:
-            from PIL import Image, ImageDraw
-            import io
-            img = Image.open(path).convert("RGBA")
-            sz  = min(img.size)
-            img = img.resize((sz, sz), Image.Resampling.LANCZOS if hasattr(Image, 'Resampling') else Image.LANCZOS)  # type: ignore
-            mk  = Image.new("L", (sz, sz), 0)
-            ImageDraw.Draw(mk).ellipse((2, 2, sz - 2, sz - 2), fill=255)
-            img.putalpha(mk)
-            buf = io.BytesIO()
-            img.save(buf, format="PNG")
-            px = QPixmap(); px.loadFromData(buf.getvalue())
-            self._face_px = px
-        except Exception:
-            self._face_px = None
 
     def _step(self):
         self._tick += 1
@@ -323,6 +318,7 @@ class HudCanvas(QWidget):
 
         self._scan  = (self._scan  + (3.0 if self.speaking else 1.3)) % 360
         self._scan2 = (self._scan2 + (-2.0 if self.speaking else -0.75)) % 360
+        self._orbit = (self._orbit + (1.8 if self.speaking else 0.55)) % 360
 
         fw  = min(self.width(), self.height())
         lim = fw * 0.74
@@ -359,6 +355,59 @@ class HudCanvas(QWidget):
         W, H = self.width(), self.height()
         cx, cy = W / 2, H / 2
         fw = min(W, H)
+
+        # Perspective cockpit floor: this gives the center console a 3D depth
+        # cue without requiring platform-specific OpenGL drivers.
+        horizon = cy + fw * 0.08
+        p.setPen(QPen(qcol(C.PRI_DIM, 70), 1))
+        for row in range(1, 10):
+            depth = row / 10
+            y = horizon + (H - horizon) * (depth ** 1.8)
+            p.drawLine(QPointF(0, y), QPointF(W, y))
+        for col in range(-10, 11):
+            bottom_x = cx + col * fw * 0.12
+            p.drawLine(QPointF(cx + col * fw * 0.018, horizon),
+                       QPointF(bottom_x, H))
+
+        # Floating command cards. Clicking one sends a natural-language
+        # command through the same path as typed input.
+        cards = [
+            ("BRIEFING", "Give me my daily briefing"),
+            ("TASKS", "List my pending tasks"),
+            ("CSA CORE", "Show my CSA secretary priorities"),
+        ]
+        card_w, card_h = min(170.0, W * 0.22), 48.0
+        card_y = H - card_h - 24
+        gap = 12.0
+        start_x = cx - (card_w * 1.5 + gap)
+        for idx, (label, _) in enumerate(cards):
+            x = start_x + idx * (card_w + gap)
+            active = idx == self._hover_card
+            panel = qcol(C.PRI_GHO if active else C.PANEL2, 235)
+            edge = qcol(C.PRI if active else C.BORDER_B, 220)
+            p.setBrush(QBrush(panel))
+            p.setPen(QPen(edge, 1.5))
+            p.drawRoundedRect(QRectF(x, card_y, card_w, card_h), 8, 8)
+            p.setPen(QPen(qcol(C.PRI if active else C.TEXT_MED, 255), 1))
+            p.setFont(QFont("Courier New", 9, QFont.Weight.Bold))
+            p.drawText(QRectF(x, card_y, card_w, card_h),
+                       Qt.AlignmentFlag.AlignCenter, label)
+
+        # Orbiting system nodes add a live, spatial status layer around JARVIS.
+        node_labels = ["MEMORY", "VOICE", "FILES", "CSA", "TASKS", "VISION"]
+        orbit_r = fw * 0.40
+        for idx, label in enumerate(node_labels):
+            angle = math.radians(self._orbit + idx * 60)
+            nx = cx + math.cos(angle) * orbit_r
+            ny = cy + math.sin(angle) * orbit_r * 0.62
+            node_r = 4 if idx != self._hover_card else 6
+            p.setBrush(QBrush(qcol(C.ACC if idx % 3 == 0 else C.PRI, 220)))
+            p.setPen(QPen(qcol(C.PRI, 130), 1))
+            p.drawEllipse(QRectF(nx - node_r, ny - node_r, node_r * 2, node_r * 2))
+            p.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
+            p.setPen(QPen(qcol(C.TEXT_MED, 180), 1))
+            p.drawText(QRectF(nx - 34, ny + 10, 68, 12),
+                       Qt.AlignmentFlag.AlignCenter, label)
 
         # grid dots
         p.setPen(QPen(qcol(C.PRI_GHO), 1))
@@ -439,106 +488,203 @@ class HudCanvas(QWidget):
             p.drawLine(QPointF(bx, by), QPointF(bx + dx * bl, by))
             p.drawLine(QPointF(bx, by), QPointF(bx, by + dy * bl))
 
-        # face
-        if self._face_px:
-            fsz    = int(fw * 0.62 * self._scale)
-            scaled = self._face_px.scaled(
-                fsz, fsz,
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
+        self._draw_hologram_exosuit(p, cx, cy, fw, self._scale)
+
+        # Console readout makes the center responsive even when idle.
+        state = "MUTED" if self.muted else self.state
+        p.setFont(QFont("Courier New", 8, QFont.Weight.Bold))
+        p.setPen(QPen(qcol(C.MUTED_C if self.muted else C.GREEN, 220), 1))
+        p.drawText(QRectF(cx - 110, cy + fw * 0.34, 220, 16),
+                   Qt.AlignmentFlag.AlignCenter, f"◆ {state} // HOLOGRAM ONLINE ◆")
+
+    def _card_index_at(self, pos) -> int:
+        W, H = self.width(), self.height()
+        cx = W / 2
+        card_w, card_h = min(170.0, W * 0.22), 48.0
+        gap = 12.0
+        start_x = cx - (card_w * 1.5 + gap)
+        card_y = H - card_h - 24
+        for idx in range(3):
+            rect = QRectF(start_x + idx * (card_w + gap), card_y, card_w, card_h)
+            if rect.contains(pos):
+                return idx
+        return -1
+
+    def mouseMoveEvent(self, event):  # type: ignore
+        index = self._card_index_at(event.position())
+        if index != self._hover_card:
+            self._hover_card = index
+            self.update()
+        super().mouseMoveEvent(event)
+
+    def mousePressEvent(self, event):  # type: ignore
+        if event.button() == Qt.MouseButton.LeftButton:
+            index = self._card_index_at(event.position())
+            commands = (
+                "Give me my daily briefing",
+                "List my pending tasks",
+                "Show my CSA secretary priorities",
             )
-            p.drawPixmap(int(cx - fsz / 2), int(cy - fsz / 2), scaled)
-        else:
-            # Draw Iron Man helmet face
-            self._draw_iron_man_helmet(p, cx, cy, fw, self._scale)
+            if 0 <= index < len(commands):
+                self.command_requested.emit(commands[index])
+        super().mousePressEvent(event)
 
-    def _draw_iron_man_helmet(self, p: QPainter, cx: float, cy: float, fw: float, scale: float):
-        """Draw Iron Man helmet face"""
-        helmet_r = int(fw * 0.27 * scale)
+    def _draw_hologram_exosuit(self, p: QPainter, cx: float, cy: float, fw: float, scale: float):
+        size = fw * scale
+        yaw = math.sin(math.radians(self._orbit)) * size * 0.018
+        line_color = C.MUTED_C if self.muted else C.PRI
+        head = QPainterPath()
+        head.moveTo(cx - size * 0.07 + yaw, cy - size * 0.19)
+        head.quadTo(cx + yaw, cy - size * 0.22, cx + size * 0.07 + yaw, cy - size * 0.19)
+        head.lineTo(cx + size * 0.14 + yaw, cy - size * 0.15)
+        head.lineTo(cx + size * 0.165 + yaw, cy - size * 0.07)
+        head.lineTo(cx + size * 0.145 + yaw, cy + size * 0.015)
+        head.lineTo(cx + size * 0.11 + yaw, cy + size * 0.075)
+        head.lineTo(cx + size * 0.055 + yaw, cy + size * 0.12)
+        head.lineTo(cx + yaw, cy + size * 0.137)
+        head.lineTo(cx - size * 0.055 + yaw, cy + size * 0.12)
+        head.lineTo(cx - size * 0.11 + yaw, cy + size * 0.075)
+        head.lineTo(cx - size * 0.145 + yaw, cy + size * 0.015)
+        head.lineTo(cx - size * 0.165 + yaw, cy - size * 0.07)
+        head.lineTo(cx - size * 0.14 + yaw, cy - size * 0.15)
+        head.closeSubpath()
 
-        # Helmet base color (metallic red-gold)
-        helmet_color = QColor(180, 50, 30) if self.muted else QColor(220, 80, 40)
+        shoulders = QPainterPath()
+        shoulders.moveTo(cx - size * 0.21, cy + size * 0.29)
+        shoulders.lineTo(cx - size * 0.19, cy + size * 0.23)
+        shoulders.quadTo(cx - size * 0.12, cy + size * 0.18, cx - size * 0.055, cy + size * 0.17)
+        shoulders.lineTo(cx + size * 0.055, cy + size * 0.17)
+        shoulders.quadTo(cx + size * 0.12, cy + size * 0.18, cx + size * 0.19, cy + size * 0.23)
+        shoulders.lineTo(cx + size * 0.21, cy + size * 0.29)
+        p.setBrush(QBrush(qcol(C.PRI_GHO, 210)))
+        p.setPen(QPen(qcol(line_color, 170), 1.3))
+        p.drawPath(shoulders)
+        p.drawLine(QPointF(cx - size * 0.055, cy + size * 0.17),
+                   QPointF(cx - size * 0.04, cy + size * 0.235))
+        p.drawLine(QPointF(cx + size * 0.055, cy + size * 0.17),
+                   QPointF(cx + size * 0.04, cy + size * 0.235))
 
-        # Draw helmet outline with metallic effect
-        for i in range(8, 0, -1):
-            r2 = int(helmet_r * i / 8)
-            frc = i / 8
-            a = max(0, min(255, int(self._halo * 1.1 * frc)))
+        for side in (-1, 1):
+            plate = QPainterPath()
+            plate.moveTo(cx + side * size * 0.065, cy + size * 0.19)
+            plate.lineTo(cx + side * size * 0.16, cy + size * 0.205)
+            plate.lineTo(cx + side * size * 0.145, cy + size * 0.255)
+            plate.lineTo(cx + side * size * 0.075, cy + size * 0.274)
+            plate.closeSubpath()
+            p.setBrush(QBrush(qcol("#073344", 210)))
+            p.setPen(QPen(qcol(line_color, 185), 1.1))
+            p.drawPath(plate)
+            p.drawLine(QPointF(cx + side * size * 0.13, cy + size * 0.211),
+                       QPointF(cx + side * size * 0.12, cy + size * 0.249))
 
-            # Create metallic gradient effect
-            if self.muted:
-                color = QColor(int(100 * frc), int(30 * frc), int(20 * frc), a)
-            else:
-                color = QColor(int(220 * frc), int(80 * frc), int(40 * frc), a)
-
-            p.setBrush(QBrush(color))
-            p.setPen(Qt.PenStyle.NoPen)
-
-            # Draw main helmet shape (slightly flattened at bottom)
-            helmet_height = r2 * 1.8
-            helmet_rect = QRectF(cx - r2, cy - r2 * 0.9, r2 * 2, helmet_height)
-            p.drawRoundedRect(helmet_rect, r2 * 0.3, r2 * 0.3)
-
-        # Draw eye slits (visor)
-        eye_width = helmet_r * 1.4
-        eye_height = helmet_r * 0.4
-        eye_y = cy - helmet_r * 0.3
-
-        # Left eye slit
-        eye_rect_left = QRectF(cx - eye_width/2 - eye_width*0.3, eye_y, eye_width*0.25, eye_height)
-        p.setBrush(QBrush(QColor(20, 20, 30, 200)))
-        p.setPen(QPen(QColor(255, 255, 255, 100), 1))
-        p.drawRoundedRect(eye_rect_left, 2, 2)
-
-        # Right eye slit
-        eye_rect_right = QRectF(cx + eye_width*0.05, eye_y, eye_width*0.25, eye_height)
-        p.drawRoundedRect(eye_rect_right, 2, 2)
-
-        # Arc reactor glow in center
-        reactor_r = int(helmet_r * 0.15)
-        reactor_color = QColor(0, 200, 255, int(self._halo * 0.8))
-
-        # Multiple glow rings for reactor
-        for ring in range(3):
-            ring_r = reactor_r + ring * 3
-            ring_alpha = int(self._halo * 0.6 * (1 - ring * 0.3))
-            p.setPen(QPen(QColor(0, 200, 255, ring_alpha), 2))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawEllipse(QRectF(cx - ring_r, cy + helmet_r * 0.4 - ring_r, ring_r * 2, ring_r * 2))
-
-        # Inner reactor core
-        p.setBrush(QBrush(reactor_color))
+        core_y = cy + size * 0.235
+        core_pulse = 0.88 + 0.12 * math.sin(self._tick * 0.14)
+        core_r = size * 0.027 * core_pulse
+        core_glow = QRadialGradient(cx, core_y, core_r * 2.8)
+        core_glow.setColorAt(0.0, qcol("#ffffff", 210))
+        core_glow.setColorAt(0.3, qcol(C.PRI, 190))
+        core_glow.setColorAt(1.0, qcol(C.PRI_GHO, 0))
         p.setPen(Qt.PenStyle.NoPen)
-        p.drawEllipse(QRectF(cx - reactor_r, cy + helmet_r * 0.4 - reactor_r, reactor_r * 2, reactor_r * 2))
+        p.setBrush(QBrush(core_glow))
+        p.drawEllipse(QRectF(cx - core_r * 2.8, core_y - core_r * 2.8,
+                             core_r * 5.6, core_r * 5.6))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        for ring_scale, alpha in ((1.45, 205), (1.9, 125)):
+            ring_r = core_r * ring_scale
+            p.setPen(QPen(qcol(C.PRI, alpha), 1.1))
+            p.drawEllipse(QRectF(cx - ring_r, core_y - ring_r, ring_r * 2, ring_r * 2))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(qcol("#ffffff", 245)))
+        p.drawEllipse(QRectF(cx - core_r * 0.42, core_y - core_r * 0.42,
+                             core_r * 0.84, core_r * 0.84))
 
-        # Helmet details - cheek guards
-        cheek_width = helmet_r * 0.8
-        cheek_height = helmet_r * 0.4
-        cheek_y = cy + helmet_r * 0.2
+        glow = QRadialGradient(cx - size * 0.035, cy - size * 0.06, size * 0.24)
+        glow.setColorAt(0.0, qcol("#1688a2", 95))
+        glow.setColorAt(0.72, qcol("#07536b", 65))
+        glow.setColorAt(1.0, qcol(C.PRI_GHO, 25))
+        p.setBrush(QBrush(glow))
+        p.setPen(QPen(qcol(line_color, 220), 1.6))
+        p.drawPath(head)
 
-        # Left cheek guard
-        p.setBrush(QBrush(QColor(150, 40, 25, 180)))
-        p.setPen(QPen(QColor(255, 100, 50, 120), 1))
-        left_cheek = QRectF(cx - cheek_width, cheek_y, cheek_width, cheek_height)
-        p.drawRoundedRect(left_cheek, cheek_height * 0.5, cheek_height * 0.5)
+        p.save()
+        p.setClipPath(head)
+        shading = QLinearGradient(cx - size * 0.16, cy, cx + size * 0.16, cy)
+        shading.setColorAt(0.0, qcol(C.PRI_GHO, 20))
+        shading.setColorAt(0.5, qcol("#45efff", 34))
+        shading.setColorAt(1.0, qcol(C.PRI_GHO, 20))
+        p.fillRect(head.boundingRect(), QBrush(shading))
+        for row in range(18):
+            y = cy - size * 0.17 + row * size * 0.017
+            alpha = 45 + int(55 * (0.5 + 0.5 * math.sin(row + self._scan / 25)))
+            p.setPen(QPen(qcol(line_color, alpha), 0.7))
+            p.drawLine(QPointF(cx - size * 0.19, y), QPointF(cx + size * 0.19, y))
+        p.restore()
 
-        # Right cheek guard
-        right_cheek = QRectF(cx, cheek_y, cheek_width, cheek_height)
-        p.drawRoundedRect(right_cheek, cheek_height * 0.5, cheek_height * 0.5)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(qcol(line_color, 205), 1.1))
+        crown = QPainterPath()
+        crown.moveTo(cx - size * 0.07 + yaw, cy - size * 0.18)
+        crown.quadTo(cx + yaw, cy - size * 0.205, cx + size * 0.07 + yaw, cy - size * 0.18)
+        crown.lineTo(cx + size * 0.045 + yaw, cy - size * 0.135)
+        crown.lineTo(cx + yaw, cy - size * 0.12)
+        crown.lineTo(cx - size * 0.045 + yaw, cy - size * 0.135)
+        crown.closeSubpath()
+        p.drawPath(crown)
 
-        # JARVIS text with metallic effect
-        p.setPen(QPen(qcol(C.PRI, min(255, int(self._halo * 2))), 1))
-        p.setFont(QFont("Courier New", 10, QFont.Weight.Bold))
+        visor = QPainterPath()
+        visor.moveTo(cx - size * 0.13 + yaw, cy - size * 0.055)
+        visor.lineTo(cx - size * 0.105 + yaw, cy - size * 0.092)
+        visor.lineTo(cx + size * 0.105 + yaw, cy - size * 0.092)
+        visor.lineTo(cx + size * 0.13 + yaw, cy - size * 0.055)
+        visor.lineTo(cx + size * 0.105 + yaw, cy - size * 0.015)
+        visor.lineTo(cx + yaw, cy - size * 0.005)
+        visor.lineTo(cx - size * 0.105 + yaw, cy - size * 0.015)
+        visor.closeSubpath()
+        p.setBrush(QBrush(qcol("#00121d", 245)))
+        p.setPen(QPen(qcol(line_color, 220), 1.2))
+        p.drawPath(visor)
 
-        # Add metallic glow effect to text
-        for offset in [(-1, -1), (1, -1), (-1, 1), (1, 1)]:
-            p.setPen(QPen(QColor(255, 150, 50, 80), 1))
-            p.drawText(QRectF(cx - 80 + offset[0], cy - 14 + offset[1], 160, 28),
-                       Qt.AlignmentFlag.AlignCenter, "J.A.R.V.I.S")
+        for side in (-1, 1):
+            lens = QPainterPath()
+            lens.moveTo(cx + yaw + side * size * 0.02, cy - size * 0.052)
+            lens.quadTo(cx + yaw + side * size * 0.065, cy - size * 0.071,
+                        cx + yaw + side * size * 0.105, cy - size * 0.049)
+            lens.lineTo(cx + yaw + side * size * 0.075, cy - size * 0.032)
+            lens.lineTo(cx + yaw + side * size * 0.025, cy - size * 0.034)
+            lens.closeSubpath()
+            p.setBrush(QBrush(qcol(C.PRI, 185)))
+            p.setPen(QPen(qcol(C.WHITE, 210), 0.8))
+            p.drawPath(lens)
 
-        p.setPen(QPen(qcol(C.PRI, min(255, int(self._halo * 2))), 1))
-        p.drawText(QRectF(cx - 80, cy - 14, 160, 28),
-                   Qt.AlignmentFlag.AlignCenter, "J.A.R.V.I.S")
+            temple = QPainterPath()
+            temple.moveTo(cx + yaw + side * size * 0.135, cy - size * 0.13)
+            temple.lineTo(cx + yaw + side * size * 0.15, cy - size * 0.06)
+            temple.lineTo(cx + yaw + side * size * 0.128, cy + size * 0.025)
+            temple.lineTo(cx + yaw + side * size * 0.112, cy - size * 0.005)
+            temple.closeSubpath()
+            p.setBrush(QBrush(qcol("#0a3c4c", 185)))
+            p.setPen(QPen(qcol(line_color, 170), 0.9))
+            p.drawPath(temple)
+
+        mask = QPainterPath()
+        mask.moveTo(cx - size * 0.108 + yaw, cy - size * 0.005)
+        mask.lineTo(cx - size * 0.085 + yaw, cy + size * 0.068)
+        mask.lineTo(cx + yaw, cy + size * 0.112)
+        mask.lineTo(cx + size * 0.085 + yaw, cy + size * 0.068)
+        mask.lineTo(cx + size * 0.108 + yaw, cy - size * 0.005)
+        mask.lineTo(cx + size * 0.055 + yaw, cy + size * 0.025)
+        mask.lineTo(cx + yaw, cy + size * 0.04)
+        mask.lineTo(cx - size * 0.055 + yaw, cy + size * 0.025)
+        mask.closeSubpath()
+        p.setBrush(QBrush(qcol("#062a38", 205)))
+        p.setPen(QPen(qcol(line_color, 190), 1))
+        p.drawPath(mask)
+        p.drawLine(QPointF(cx + yaw, cy + size * 0.04),
+                   QPointF(cx + yaw, cy + size * 0.105))
+        for vent in range(3):
+            vent_y = cy + size * (0.067 + vent * 0.012)
+            p.drawLine(QPointF(cx - size * 0.027 + yaw, vent_y),
+                       QPointF(cx + size * 0.027 + yaw, vent_y))
 
 class MetricBar(QWidget):
 
@@ -1018,7 +1164,7 @@ class SetupOverlay(QWidget):
 
     def _submit(self):
         key = self._key_input.text().strip()
-        if not key:
+        if not _is_configured_api_key(key):
             self._key_input.setStyleSheet(
                 self._key_input.styleSheet() +
                 f" QLineEdit {{ border: 1px solid {C.RED}; }}"
@@ -1031,7 +1177,7 @@ class MainWindow(QMainWindow):
     _log_sig   = pyqtSignal(str)
     _state_sig = pyqtSignal(str)
 
-    def __init__(self, face_path: str):
+    def __init__(self):
         super().__init__()
         self.setWindowTitle("J.A.R.V.I.S — MARK XXXIX")
         self.setMinimumSize(_MIN_W, _MIN_H)
@@ -1065,7 +1211,8 @@ class MainWindow(QMainWindow):
         self._left_panel = self._build_left_panel()
         body.addWidget(self._left_panel, stretch=0)
 
-        self.hud = HudCanvas(face_path)
+        self.hud = HudCanvas()
+        self.hud.command_requested.connect(self._send_quick_command)
         self.hud.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         body.addWidget(self.hud, stretch=5)
 
@@ -1321,6 +1468,39 @@ class MainWindow(QMainWindow):
         sep2.setStyleSheet(f"color: {C.BORDER}; margin: 2px 0;")
         lay.addWidget(sep2)
 
+        lay.addWidget(_sec("QUICK ACTIONS"))
+        quick_row = QHBoxLayout()
+        quick_row.setSpacing(4)
+        self._quick_action_buttons = []
+        for label, command in (
+            ("BRIEFING", "Give me my daily briefing"),
+            ("TASKS", "List my pending tasks"),
+            ("CSA", "Show my CSA secretary priorities"),
+        ):
+            btn = QPushButton(label)
+            btn.setToolTip(command)
+            btn.setFixedHeight(25)
+            btn.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setStyleSheet(f"""
+                QPushButton {{
+                    background: {C.PANEL2}; color: {C.TEXT_MED};
+                    border: 1px solid {C.BORDER}; border-radius: 3px;
+                }}
+                QPushButton:hover {{
+                    background: {C.PRI_GHO}; color: {C.PRI};
+                    border: 1px solid {C.BORDER_B};
+                }}
+            """)
+            btn.clicked.connect(lambda checked=False, text=command: self._send_quick_command(text))
+            quick_row.addWidget(btn)
+            self._quick_action_buttons.append(btn)
+        lay.addLayout(quick_row)
+
+        sep3 = QFrame(); sep3.setFrameShape(QFrame.Shape.HLine)
+        sep3.setStyleSheet(f"color: {C.BORDER}; margin: 2px 0;")
+        lay.addWidget(sep3)
+
         lay.addWidget(_sec("COMMAND INPUT"))
         lay.addLayout(self._build_input_row())
 
@@ -1349,6 +1529,15 @@ class MainWindow(QMainWindow):
         lay.addWidget(fs_btn)
 
         return w
+
+    def _send_quick_command(self, text: str):
+        self._log.append_log(f"You: {text}")
+        if self.on_text_command:
+            threading.Thread(
+                target=self.on_text_command,
+                args=(text,),
+                daemon=True,
+            ).start()
 
     def _build_input_row(self) -> QHBoxLayout:
         row = QHBoxLayout(); row.setSpacing(5)
@@ -1459,10 +1648,13 @@ class MainWindow(QMainWindow):
         self.hud.speaking = (state == "SPEAKING")
 
     def _check_config(self) -> bool:
-        if not API_FILE.exists(): return False
+        env_key = os.environ.get("GEMINI_API_KEY", "").strip()
+        if not API_FILE.exists():
+            return _is_configured_api_key(env_key)
         try:
             d = json.loads(API_FILE.read_text(encoding="utf-8"))
-            return bool(d.get("gemini_api_key")) and bool(d.get("os_system"))
+            api_key = env_key if _is_configured_api_key(env_key) else d.get("gemini_api_key")
+            return _is_configured_api_key(api_key) and bool(d.get("os_system"))
         except Exception:
             return False
 
@@ -1502,10 +1694,10 @@ class _RootShim:
 
 
 class JarvisUI:
-    def __init__(self, face_path: str, size=None):
+    def __init__(self, size=None):
         self._app: QApplication = QApplication.instance() or QApplication(sys.argv)  # type: ignore
         self._app.setStyle("Fusion")
-        self._win = MainWindow(face_path)
+        self._win = MainWindow()
         self._win.show()
         self.root = _RootShim(self._app)
 

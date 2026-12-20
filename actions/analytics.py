@@ -33,7 +33,7 @@ class JarvisAnalytics:
     def get_command_effectiveness(self) -> Dict[str, Any]:
         """Analyze command success rates"""
         stats = self.db.get_command_stats()
-        commands = self.db.db.table('voice_commands').all()
+        commands = self.db.get_recent_voice_commands(limit=1000)
         
         success_count = len([c for c in commands if c.get('success')])
         total_count = len(commands)
@@ -48,7 +48,7 @@ class JarvisAnalytics:
     
     def get_task_completion_rate(self) -> Dict[str, Any]:
         """Analyze task completion"""
-        all_tasks = self.db.db.table('tasks').all()
+        all_tasks = self.db.get_all_tasks()
         completed = len([t for t in all_tasks if t.get('completed')])
         total = len(all_tasks)
         

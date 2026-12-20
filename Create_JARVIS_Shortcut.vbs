@@ -2,13 +2,16 @@
 ' Creates a desktop shortcut for JARVIS
 
 Set objShell = CreateObject("WScript.Shell")
+Set objFSO = CreateObject("Scripting.FileSystemObject")
 strDesktop = objShell.SpecialFolders("Desktop")
 strShortcutPath = strDesktop & "\JARVIS.lnk"
+strRoot = objFSO.GetParentFolderName(WScript.ScriptFullName)
+strLauncher = strRoot & "\JARVIS_Launcher.vbs"
 
 Set objShortcut = objShell.CreateShortcut(strShortcutPath)
-objShortcut.TargetPath = WScript.ScriptFullName
-objShortcut.TargetPath = Replace(objShortcut.TargetPath, WScript.ScriptName, "JARVIS_Launcher.bat")
-objShortcut.WorkingDirectory = Replace(objShortcut.TargetPath, "JARVIS_Launcher.bat", "")
+objShortcut.TargetPath = objShell.ExpandEnvironmentStrings("%SystemRoot%") & "\System32\wscript.exe"
+objShortcut.Arguments = """" & strLauncher & """"
+objShortcut.WorkingDirectory = strRoot
 objShortcut.Description = "Launch JARVIS AI Assistant"
 objShortcut.IconLocation = "shell32.dll,13"
 objShortcut.Save

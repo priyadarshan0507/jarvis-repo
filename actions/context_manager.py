@@ -112,7 +112,7 @@ Be concise, direct, and use provided tools when needed. Adapt your tone based on
         stats = self.db.get_statistics()
         
         return {
-            'most_used_features': self.db.db.table('voice_commands').all()[-5:],
+            'most_used_features': self.db.get_recent_voice_commands(limit=5),
             'favorite_commands': self.db.get_favorites(),
             'total_interactions': stats.get('conversations', 0),
         }

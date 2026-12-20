@@ -7,6 +7,14 @@ import traceback
 import os
 from pathlib import Path
 from datetime import datetime
+import warnings
+
+# Suppress the legacy google.generativeai warning emitted at its import caller.
+warnings.filterwarnings(
+    "ignore",
+    category=FutureWarning,
+    module=r"actions\.file_processor",
+)
 
 os.environ["QT_LOGGING_RULES"] = "qt.text.font.db=false"
 
@@ -52,6 +60,9 @@ from actions.ml_trainer import MLTrainer
 from actions.research_aggregator import ResearchAggregator
 from actions.daily_briefing import daily_briefing
 from database.db_manager       import get_db
+from actions.automation_request_sender import AutomationRequestSender
+from actions.secretary import secretary_workflow
+from actions.file_monitor import FileMonitor, load_monitor_roots
 
 
 def get_base_dir():
@@ -92,18 +103,50 @@ def _load_app_config() -> dict:
 
 
 def _get_api_key() -> str:
-    return _load_app_config().get("gemini_api_key", "")
+    env_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    config_key = str(_load_app_config().get("gemini_api_key", "")).strip()
+    api_key = env_key if _is_valid_api_key(env_key) else config_key
+    if not _is_valid_api_key(api_key):
+        raise RuntimeError(
+            "Gemini API key is missing. Set GEMINI_API_KEY or configure it in config/api_keys.json."
+        )
+    return api_key
+
+
+def _is_valid_api_key(value: str) -> bool:
+    key = str(value or "").strip()
+    return bool(key) and key.casefold() not in {
+        "your_api_key_here",
+        "your_gemini_api_key",
+    }
 
 
 def _get_voice_name() -> str:
     return _load_app_config().get("voice_name", "Charon")
 
+
+def _get_preferred_language() -> str:
+    configured = _load_app_config().get("preferred_language", "English")
+    return str(configured).strip() or "English"
+
 _CTRL_RE = re.compile(r"<ctrl\d+>", re.IGNORECASE)
+
+_SHUTDOWN_REQUEST_RE = re.compile(
+    r"\b(?:bye|goodbye|exit|quit|shutdown|close\s+jarvis|stop\s+jarvis)\b",
+    re.IGNORECASE,
+)
 
 def _clean_transcript(text: str) -> str:    
     text = _CTRL_RE.sub("", text)
     text = re.sub(r"[\x00-\x08\x0b-\x1f]", "", text)
     return text.strip()
+
+
+def _is_explicit_shutdown_request(text: str) -> bool:
+    return bool(text and _SHUTDOWN_REQUEST_RE.search(text))
+
+
+_LIVE_STARTUP_GUARD_SECONDS = 5.0
 
 TOOL_DECLARATIONS = [
     {
@@ -259,8 +302,26 @@ TOOL_DECLARATIONS = [
         }
     },
     {
+        "name": "automation_request",
+        "description": "Send improvement request now or check queue.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {"type": "STRING", "description": "send | status (default: send)"},
+                "note": {"type": "STRING", "description": "Optional note to include"}
+            },
+            "required": []
+        }
+    },
+    {
         "name": "file_controller",
-        "description": "Manages files and folders: list, create, delete, move, copy, rename, read, write, find, disk usage.",
+        "description": (
+            "Acts on the user's files and folders from natural-language requests. "
+            "Use immediately for list, find, read, create, write, copy, move, rename, "
+            "metadata, and disk-usage tasks. Resolve shortcuts such as Desktop, "
+            "Downloads, Documents, Home, and explicit paths. Never claim success "
+            "without calling this tool and returning its result."
+        ),
         "parameters": {
             "type": "OBJECT",
             "properties": {
@@ -293,7 +354,12 @@ TOOL_DECLARATIONS = [
     },
     {
         "name": "code_helper",
-        "description": "Writes, edits, explains, runs, or builds code files.",
+        "description": (
+            "Works on code files from natural-language requests: write, edit, explain, "
+            "test, run, and build. Use this when the user describes a coding problem "
+            "or asks JARVIS to fix a project. Require a clear file/project target "
+            "before changing or running code."
+        ),
         "parameters": {
             "type": "OBJECT",
             "properties": {
@@ -448,6 +514,7 @@ TOOL_DECLARATIONS = [
         "video (trim/extract_audio/extract_frame/compress/transcribe/info), "
         "archives (list/extract), "
         "presentations (summarize/extract_text). "
+        "Use action 'reference_generate' when the user wants to use a document as a reference/template to create a NEW file based on specific instructions. "
         "ALWAYS call this tool when a file has been uploaded and the user gives a command about it. "
         "If the user's command is ambiguous, pick the most logical action for that file type."
     ),
@@ -666,6 +733,26 @@ TOOL_DECLARATIONS = [
         }
     },
     {
+        "name": "secretary_workflow",
+        "description": (
+            "Supports the Computer Science Association secretary and personal assistant role. "
+            "Create meeting agendas, minutes templates, member/event announcements, or portfolio entries."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {
+                    "type": "STRING",
+                    "description": "agenda | minutes | announcement | portfolio"
+                },
+                "title": {"type": "STRING", "description": "Meeting, event, or portfolio title"},
+                "date": {"type": "STRING", "description": "Date in YYYY-MM-DD format"},
+                "details": {"type": "STRING", "description": "Notes, event details, or source material"},
+            },
+            "required": ["action", "title"]
+        }
+    },
+    {
         "name": "voice_learning",
         "description": (
             "View voice command patterns and learning: command suggestions, personalized shortcuts, "
@@ -807,6 +894,10 @@ class JarvisLive:
         self._loop          = None
         self._is_speaking   = False
         self._speaking_lock = threading.Lock()
+        self._last_user_text = ""
+        self._has_user_input  = False
+        self._session_started_at = None
+        self._startup_check_in_sent = False
         self.ui.on_text_command = self._on_text_command
         self._turn_done_event: asyncio.Event | None = None
         
@@ -821,18 +912,116 @@ class JarvisLive:
         self.ai_gateway = AIGateway()
         self.ml_trainer = MLTrainer()
         self.research_tool = ResearchAggregator()
+        self.file_monitor = FileMonitor(
+            roots=load_monitor_roots(API_CONFIG_PATH),
+            on_change=self._on_file_change,
+        )
+        # Automation sender for periodic improvement requests
+        try:
+            self.automation_sender = AutomationRequestSender(self.db, self.ui)
+        except Exception:
+            self.automation_sender = None
         
         # Start scheduler
         self.scheduler.start()
+        if _load_app_config().get("file_monitor_enabled", False):
+            self.file_monitor.start()
+
+        # Register scheduler callback to handle automation tasks
+        try:
+            if self.automation_sender:
+                self.scheduler.register_callback('task', self._on_scheduled_task)
+        except Exception:
+            pass
+
+        # Register scheduler callback for weekly ML retraining
+        try:
+            self.scheduler.register_callback('task', self._on_ml_scheduled_task)
+        except Exception:
+            pass
+
+        # Ensure an automation recurring task exists (daily)
+        try:
+            found = False
+            for t in self.db.get_all_tasks():
+                tt = (t.get('title') or '').lower()
+                if tt.startswith('automation:'):
+                    found = True
+                    break
+            if not found:
+                # schedule a daily automation task
+                self.scheduler.schedule_recurring('automation: send_improvements', 'daily', action='send_improvements')
+        except Exception:
+            pass
+
+        # Ensure weekly ML retraining task exists
+        try:
+            found = False
+            for t in self.db.get_all_tasks():
+                tt = (t.get('title') or '').lower()
+                if tt.startswith('ml: weekly'):
+                    found = True
+                    break
+            if not found:
+                self.scheduler.schedule_recurring('ml: weekly intent retrain', 'weekly', action='weekly_intent_retrain')
+        except Exception:
+            pass
         
         # Initialize database with default settings if needed
         if not self.db.get_setting('initialized'):
             self.db.update_setting('initialized', True)
             self.db.update_setting('jarvis_start_time', datetime.now().isoformat())
 
+    def _on_scheduled_task(self, task: dict):
+        """Handle scheduled tasks; used to trigger automation sender for improvements."""
+        try:
+            title = (task.get('title') or '').lower()
+            if 'automation' in title or title.startswith('automation:'):
+                if self.automation_sender:
+                    res = self.automation_sender.send_improvement_request()
+                    try:
+                        self.ui.write_log(f"SYS: Automation sender result: {res}")
+                    except Exception:
+                        pass
+                    try:
+                        # record metric
+                        self.db.log_metric('automation_sent', 1, {'result': str(res)[:200]})
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+    def _on_file_change(self, kind: str, path: str):
+        self.ui.write_log(f"FILE: {kind} — {path}")
+        try:
+            self.db.log_metric("file_change", 1, {"kind": kind, "path": path})
+        except Exception:
+            pass
+
+    def _on_ml_scheduled_task(self, task: dict):
+        """Handle scheduled ML retraining tasks."""
+        try:
+            title = (task.get('title') or '').lower()
+            action = (task.get('action') or '').lower()
+            if 'ml:' in title or action == 'weekly_intent_retrain':
+                result = self.ml_trainer.auto_retrain_weekly()
+                try:
+                    self.ui.write_log(f"SYS: Weekly ML retrain result: {result}")
+                except Exception:
+                    pass
+                try:
+                    self.db.log_metric('weekly_ml_retrain', 1, {'result': str(result)[:300]})
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
     def _on_text_command(self, text: str):
         if not self._loop or not self.session:
             return
+        self._last_user_text = (text or "").strip()
+        if self._last_user_text:
+            self._has_user_input = True
         asyncio.run_coroutine_threadsafe(
             self.session.send_client_content(
                 turns={"parts": [{"text": text}]},
@@ -865,6 +1054,29 @@ class JarvisLive:
         self.ui.write_log(f"ERR: {tool_name} — {short}")
         self.speak(f"Sir, {tool_name} encountered an error. {short}")
 
+    async def _log_turn_async(self, user_text: str, assistant_text: str):
+        if not user_text or not assistant_text:
+            return
+        try:
+            await asyncio.to_thread(
+                self.context_manager.add_interaction,
+                user_text,
+                assistant_text,
+                {'timestamp': datetime.now().isoformat()}
+            )
+        except Exception:
+            pass
+
+        try:
+            await asyncio.to_thread(
+                self.voice_learner.log_command,
+                user_text,
+                'conversation',
+                True,
+            )
+        except Exception:
+            pass
+
     def _build_config(self) -> types.LiveConnectConfig:
         from datetime import datetime
 
@@ -883,7 +1095,34 @@ class JarvisLive:
         parts = [time_ctx]
         if mem_str:
             parts.append(mem_str)
+        startup_context = self.db.get_startup_context()
+        if startup_context["has_pending_work"]:
+            task_lines = []
+            for task in startup_context["pending_tasks"]:
+                due = f" (due {task['due_date']})" if task.get("due_date") else ""
+                task_lines.append(f"- {task['title']}{due}")
+            parts.append(
+                "[PERSISTENT WORK CONTEXT]\n"
+                "The user has unfinished jobs from an earlier session:\n"
+                + "\n".join(task_lines)
+                + "\nMention these naturally and ask which one to work on first. "
+                "Do not claim any task is complete unless a tool confirms it.\n"
+            )
         parts.append(sys_prompt)
+        preferred_language = _get_preferred_language()
+        parts.append(
+            "[LANGUAGE CONTROL]\n"
+            f"The user's preferred language is {preferred_language}. "
+            f"Always understand the user's speech and reply in {preferred_language}. "
+            f"Do not switch languages because of a single misheard word, background audio, "
+            f"or an automatically detected language. Only change language when the user "
+            f"clearly asks: 'change language to ...'. Keep tool arguments in English.\n"
+        )
+        parts.append(
+            "[STARTUP SAFETY]\n"
+            "Do not call any tools, especially shutdown_jarvis, until the user has sent an explicit request in this session. "
+            "On startup, stay idle and wait for the user. Do not infer a shutdown request from the system prompt or from silence."
+        )
 
         return types.LiveConnectConfig(
             response_modalities=[types.Modality.AUDIO],
@@ -907,6 +1146,15 @@ class JarvisLive:
 
         print(f"[JARVIS] 🔧 {name}  {args}")
         self.ui.set_state("THINKING")
+
+        if not self._has_user_input:
+            self.ui.write_log(f"SYS: Ignored startup tool call: {name}")
+            if not self.ui.muted:
+                self.ui.set_state("LISTENING")
+            return types.FunctionResponse(
+                id=fc.id, name=name,
+                response={"result": f"Ignored startup tool call: {name}"}
+            )
 
         if name == "save_memory":
             category = args.get("category", "notes")
@@ -1084,6 +1332,9 @@ class JarvisLive:
             elif name == "daily_briefing":
                 result = daily_briefing(parameters=args, player=self.ui)
 
+            elif name == "secretary_workflow":
+                result = secretary_workflow(parameters=args, player=self.ui)
+
             elif name == "voice_learning":
                 learner = VoiceCommandLearner()
                 action = args.get("action", "report")
@@ -1148,10 +1399,9 @@ class JarvisLive:
                     db.export_data(output_path)
                     result = f"Data exported to {output_path}"
                 elif action == "backup":
-                    result = "Backup initiated"
-                    get_db().db.close()
-                    import shutil
-                    shutil.copy(get_db().db_path, get_db().db_path.parent / f"jarvis_backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json")
+                    backup_path = get_db().db_path.parent / f"jarvis_backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}.db"
+                    db.backup_database(str(backup_path))
+                    result = f"Backup created at {backup_path}"
                 else:
                     result = "Unknown database action"
 
@@ -1277,7 +1527,49 @@ class JarvisLive:
                 else:
                     result = "Unknown research action"
 
+            elif name == "automation_request":
+                action = args.get("action", "send")
+                if action == "send":
+                    if self.automation_sender:
+                        result = str(self.automation_sender.send_improvement_request(args.get("note", "")))
+                    else:
+                        result = "Automation sender not configured"
+                elif action == "status":
+                    if self.automation_sender and getattr(self.automation_sender, 'queue_path', None):
+                        qp = self.automation_sender.queue_path
+                        try:
+                            if os.path.exists(qp):
+                                with open(qp, 'r', encoding='utf-8') as f:
+                                    q = json.load(f)
+                                result = f"Queued entries: {len(q)}"
+                            else:
+                                result = "No queued entries"
+                        except Exception as e:
+                            result = f"Queue read error: {e}"
+                    else:
+                        result = "No automation sender or queue configured"
+                else:
+                    result = "Unknown automation action"
+
             elif name == "shutdown_jarvis":
+                if self._session_started_at is not None:
+                    elapsed = (datetime.now() - self._session_started_at).total_seconds()
+                    if elapsed < _LIVE_STARTUP_GUARD_SECONDS:
+                        self.ui.write_log("SYS: Ignored shutdown request during startup warmup.")
+                        if not self.ui.muted:
+                            self.ui.set_state("LISTENING")
+                        return types.FunctionResponse(
+                            id=fc.id, name=name,
+                            response={"result": "Shutdown ignored during startup warmup."}
+                        )
+                if not self._has_user_input or not _is_explicit_shutdown_request(self._last_user_text):
+                    self.ui.write_log("SYS: Ignored shutdown request without explicit user intent.")
+                    if not self.ui.muted:
+                        self.ui.set_state("LISTENING")
+                    return types.FunctionResponse(
+                        id=fc.id, name=name,
+                        response={"result": "Shutdown ignored: explicit user request required."}
+                    )
                 self.ui.write_log("SYS: Shutdown requested.")
                 self.speak("Goodbye, sir.")
                 def _shutdown():
@@ -1309,39 +1601,70 @@ class JarvisLive:
                 await asyncio.sleep(0.1)
                 continue
             msg = await self.out_queue.get()
-            await self.session.send_realtime_input(media=msg)
+            await self.session.send_realtime_input(
+                audio=types.Blob(
+                    data=msg["data"],
+                    mime_type="audio/pcm;rate=16000",
+                )
+            )
 
     async def _listen_audio(self):
         print("[JARVIS] 🎤 Mic started")
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
 
         def callback(indata, frames, time_info, status):
+            if status:
+                print(f"[JARVIS] ⚠️ Mic status: {status}")
             with self._speaking_lock:
                 jarvis_speaking = self._is_speaking
             if not jarvis_speaking and not self.ui.muted and self.out_queue:
-                data = indata.tobytes()
                 try:
                     loop.call_soon_threadsafe(
-                        self.out_queue.put_nowait,
-                        {"data": data, "mime_type": "audio/pcm"}
+                        self._queue_microphone_audio,
+                        indata.tobytes(),
                     )
-                except Exception:
-                    pass
+                except RuntimeError:
+                    return
 
+        last_error = None
+        while True:
+            try:
+                with sd.InputStream(
+                    samplerate=SEND_SAMPLE_RATE,
+                    channels=CHANNELS,
+                    dtype="int16",
+                    blocksize=CHUNK_SIZE,
+                    callback=callback,
+                ):
+                    if last_error is not None:
+                        self.ui.write_log("SYS: Microphone connection restored.")
+                        if not self.ui.muted:
+                            self.ui.set_state("LISTENING")
+                    last_error = None
+                    print("[JARVIS] 🎤 Mic stream open")
+                    while True:
+                        await asyncio.sleep(0.1)
+            except Exception as e:
+                error = f"{type(e).__name__}: {e}"
+                if error != last_error:
+                    self.ui.write_log(f"ERR: Microphone unavailable: {error}")
+                    print(f"[JARVIS] ❌ Mic: {error}")
+                    self.ui.set_state("MIC ERROR")
+                last_error = error
+                await asyncio.sleep(5)
+
+    def _queue_microphone_audio(self, data: bytes):
+        queue = self.out_queue
+        if queue is None:
+            return
         try:
-            with sd.InputStream(
-                samplerate=SEND_SAMPLE_RATE,
-                channels=CHANNELS,
-                dtype="int16",
-                blocksize=CHUNK_SIZE,
-                callback=callback,
-            ):
-                print("[JARVIS] 🎤 Mic stream open")
-                while True:
-                    await asyncio.sleep(0.1)
-        except Exception as e:
-            print(f"[JARVIS] ❌ Mic: {e}")
-            raise
+            queue.put_nowait({"data": data})
+        except asyncio.QueueFull:
+            try:
+                queue.get_nowait()
+            except asyncio.QueueEmpty:
+                return
+            queue.put_nowait({"data": data})
 
     async def _receive_audio(self):
         print("[JARVIS] 👂 Recv started")
@@ -1381,25 +1704,16 @@ class JarvisLive:
 
                             full_in = " ".join(in_buf).strip()
                             if full_in:
+                                self._last_user_text = full_in
+                                self._has_user_input = True
                                 self.ui.write_log(f"You: {full_in}")
                             in_buf = []
 
                             full_out = " ".join(out_buf).strip()
                             if full_out:
                                 self.ui.write_log(f"Assistant: {full_out}")
-                                
-                                # Log to database with context
                                 if full_in:
-                                    self.context_manager.add_interaction(
-                                        full_in, 
-                                        full_out,
-                                        metadata={'timestamp': datetime.now().isoformat()}
-                                    )
-                                    self.voice_learner.log_command(
-                                        full_in, 
-                                        'conversation',
-                                        success=True
-                                    )
+                                    asyncio.create_task(self._log_turn_async(full_in, full_out))
                             out_buf = []
 
                     if response.tool_call and response.tool_call.function_calls and self.session:
@@ -1478,10 +1792,14 @@ class JarvisLive:
                     self.audio_in_queue = asyncio.Queue()
                     self.out_queue      = asyncio.Queue(maxsize=10)
                     self._turn_done_event = asyncio.Event()
+                    self._session_started_at = datetime.now()
 
                     print("[JARVIS] ✅ Connected.")
                     self.ui.set_state("LISTENING")
                     self.ui.write_log("SYS: JARVIS online.")
+                    if not self._startup_check_in_sent:
+                        await self._send_startup_check_in()
+                        self._startup_check_in_sent = True
 
                     tg.create_task(self._send_realtime())
                     tg.create_task(self._listen_audio())
@@ -1496,8 +1814,36 @@ class JarvisLive:
             print("[JARVIS] 🔄 Reconnecting in 3s...")
             await asyncio.sleep(3)
 
+    async def _send_startup_check_in(self):
+        """Ask the model for a brief returning-user greeting without taking actions."""
+        session = self.session
+        if session is None:
+            raise RuntimeError("Cannot send startup greeting without a live session.")
+        context = self.db.get_startup_context()
+        if context["has_pending_work"]:
+            prompt = (
+                "This is a new assistant session. Greet the user warmly, say you remember "
+                "their unfinished jobs, briefly mention the pending job titles, and ask "
+                "which one to work on first. Do not call tools or change anything."
+            )
+        elif context["last_conversation_at"]:
+            prompt = (
+                "This is a new assistant session with a returning user. Greet them warmly, "
+                "say you remember them, and ask what job or priority they want help with today. "
+                "Do not call tools or change anything."
+            )
+        else:
+            prompt = (
+                "Greet the user warmly as their personal assistant and ask what job or priority "
+                "you should help with today. Do not call tools or change anything."
+            )
+        await session.send_client_content(
+            turns={"parts": [{"text": prompt}]},
+            turn_complete=True,
+        )
+
 def main():
-    ui = JarvisUI("download.jpg")
+    ui = JarvisUI()
 
     def runner():
         ui.wait_for_api_key()
@@ -1506,6 +1852,10 @@ def main():
             asyncio.run(jarvis.run())
         except KeyboardInterrupt:
             print("\n🔴 Shutting down...")
+        except Exception as exc:
+            ui.set_state("ERROR")
+            ui.write_log(f"ERR: JARVIS could not start: {exc}")
+            traceback.print_exc()
 
     threading.Thread(target=runner, daemon=True).start()
     ui.root.mainloop()

@@ -60,7 +60,7 @@ class SmartScheduler:
     
     def _check_recurring_tasks(self):
         """Handle recurring task scheduling"""
-        tasks = self.db.db.table('tasks').all()
+        tasks = self.db.get_all_tasks()
         
         for task in tasks:
             if task.get('recurring') and not task.get('completed'):
@@ -101,6 +101,11 @@ class SmartScheduler:
                 cb(task)
             except:
                 pass
+        try:
+            if task.get('id'):
+                self.db.update_task(task['id'], {'last_triggered': datetime.now().isoformat()})
+        except Exception:
+            pass
     
     def _execute_task(self, task: Dict):
         """Execute a scheduled task"""
@@ -147,6 +152,5 @@ class SmartScheduler:
     def schedule_recurring(self, title: str, frequency: str, action: str = '') -> int:
         """Schedule a recurring task"""
         task_id = self.db.add_task(title, f"Recurring: {frequency}", 'normal')
-        table = self.db.db.table('tasks')
-        table.update({'recurring': frequency, 'action': action}, doc_ids=[task_id])
+        self.db.update_task(task_id, {'recurring': frequency, 'action': action})
         return task_id

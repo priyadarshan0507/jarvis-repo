@@ -26,7 +26,7 @@ class ImagePreview(QMainWindow):
         layout = QVBoxLayout(central)
 
         # Create HUD canvas with download.jpg image
-        self.canvas = HudCanvas("download.jpg")  # Load the download.jpg image
+        self.canvas = HudCanvas()
         layout.addWidget(self.canvas)
 
         # Set up animation states for demo

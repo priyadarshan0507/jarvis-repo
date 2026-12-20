@@ -2,6 +2,8 @@
 
 ## 🔥 For The Impatient
 
+> JARVIS is a Python/PyQt desktop app, not a Node.js project. From the repository root, run `python main.py` or `run_windows.bat`; `npm run` has no root `package.json` to read.
+
 ### Windows - Copy & Paste These:
 
 ```powershell
@@ -17,7 +19,7 @@ python -m playwright install
 
 # 4. Get API key from: https://aistudio.google.com/app/apikeys
 
-# 5. Edit config/api_keys.json with your key and your name
+# 5. Set GEMINI_API_KEY, or edit config/api_keys.json with your key
 
 # 6. RUN IT!
 python main.py
@@ -25,6 +27,14 @@ python main.py
 # Optional: Use the prepared launcher scripts
 setup_windows.bat
 run_windows.bat
+
+The desktop shortcut creator places `JARVIS.lnk` on your Windows Desktop,
+uses the bundled `app_icon.ico`, and starts JARVIS without Visual Studio Code
+or a terminal window:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\Create_JARVIS_Shortcut.ps1
+```
 
 # Optional: Build a Windows installer
 installer_windows.bat
@@ -98,6 +108,54 @@ Edit `config/api_keys.json` with YOUR key:
 ```
 
 **Get key from:** https://aistudio.google.com/app/apikeys
+
+You can also set the key for the current Windows terminal session:
+
+```powershell
+$env:GEMINI_API_KEY = "your-key"
+```s
+
+To keep JARVIS speaking one language, add a preferred language to
+`config/api_keys.json`:
+
+```json
+{
+  "preferred_language": "English"
+}
+```
+
+Replace `English` with the language you want, for example `Hindi`, `Tamil`, or
+`English`. Restart JARVIS after changing this setting.s
+
+File monitoring is opt-in. Add `file_monitor_enabled` and explicit
+`monitor_roots` to `config/api_keys.json`; JARVIS logs file names and change
+types without reading or uploading file contents:
+
+```json
+{
+  "file_monitor_enabled": true,
+  "monitor_roots": [
+    "C:\\Users\\YourName\\Documents",
+    "C:\\Users\\YourName\\Desktop"
+  ]
+}
+```s
+
+JARVIS stores conversations, preferences, reminders, and unfinished jobs in
+`data/jarvis.db`. When you start it on a later day, it loads that database and
+opens with a short returning-user check-in. It will mention unfinished jobs and
+ask which one to handle first; it will not mark work complete without a tool
+result. Keep the application configured to start with Windows if you want this
+check-in every day.s
+
+You can give file and coding work conversationally. For example: “Find my CSA
+minutes,” “Read the latest meeting notes,” “Create an agenda in Documents,”
+“Fix the error in this project,” or “Run the tests.” JARVIS routes these to the
+file or code tools and reports the actual result. It asks before destructive,
+ambiguous, or potentially unsafe actions.s
+
+The UI also includes quick actions for your daily briefing, pending tasks, and
+CSA secretary priorities, plus microphone mute and fullscreen controls.s
 
 ---
 

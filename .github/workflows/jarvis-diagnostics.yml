@@ -1,0 +1,107 @@
+name: JARVIS Diagnostics and Issue Creation
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 6 * * 1'
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  diagnostics:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run project diagnostics
+        id: diagnostics
+        continue-on-error: true
+        run: |
+          python check_errors.py | tee diagnostics.log
+
+      - name: Collect sample conversations
+        id: samples
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          candidates = [Path('data/jarvis.db'), Path('data/jarvis.json')]
+          sample_path = Path('diagnostic_samples.json')
+          payload = {
+              'available': False,
+              'note': 'No local conversation database snapshot was available in CI.',
+              'samples': []
+          }
+          for candidate in candidates:
+              if candidate.exists():
+                  payload['available'] = True
+                  payload['note'] = f'Found local data source: {candidate.as_posix()}'
+                  break
+          sample_path.write_text(json.dumps(payload, indent=2), encoding='utf-8')
+          PY
+
+      - name: Open GitHub issue on failure
+        if: steps.diagnostics.outcome == 'failure'
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const fs = require('fs');
+            const diagnostics = fs.readFileSync('diagnostics.log', 'utf8').slice(0, 30000);
+            const samples = fs.readFileSync('diagnostic_samples.json', 'utf8');
+            const body = `# JARVIS CI Diagnostics\n\n## Failure Output\n\n\`\`\`text\n${diagnostics}\n\`\`\`\n\n## Sample Conversations Snapshot\n\n\`\`\`json\n${samples}\n\`\`\``;
+
+            const title = `JARVIS CI diagnostics failed on ${context.sha.slice(0, 7)}`;
+            const { data: issues } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              labels: 'ci,diagnostics',
+            });
+
+            const existing = issues.find(issue => issue.title === title);
+            if (existing) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: existing.number,
+                body,
+              });
+            } else {
+              await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title,
+                body,
+                labels: ['ci', 'diagnostics', 'jarvis'],
+              });
+            }
+
+      - name: Upload diagnostics artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-diagnostics
+          path: |
+            diagnostics.log
+            diagnostic_samples.json
